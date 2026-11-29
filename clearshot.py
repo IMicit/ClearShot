@@ -51,6 +51,19 @@ except ImportError:
 ACCENT = "#7C4DFF"
 PALETTE = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c2e0",
            "#1e90ff", "#af52de", "#ffffff", "#000000"]
+BORDER_PALETTE = [ACCENT] + PALETTE
+
+
+def next_border_color(current: str | None) -> str | None:
+    """Recorre los colores del marco en loop y al final pasa por 'Sin borde' (None)."""
+    if not current:
+        return BORDER_PALETTE[0]
+    low = [c.lower() for c in BORDER_PALETTE]
+    cur = QColor(current).name().lower()
+    if cur in low:
+        idx = low.index(cur) + 1
+        return BORDER_PALETTE[idx] if idx < len(BORDER_PALETTE) else None
+    return BORDER_PALETTE[0]
 BEAUTIFY_THEMES = [
     ("Violeta Cyber", "#7C4DFF", "#00C2E0"),
     ("Atardecer", "#FF512F", "#DD2476"),
@@ -310,6 +323,55 @@ def tool_icon(key: str, color: str = "#e8e8ee") -> QIcon:
         p.drawPath(path.subtracted(inner))
         p.setBrush(c)
         p.drawEllipse(QPointF(11, 11), 1.8, 1.8)
+    p.end()
+    return QIcon(pm)
+
+
+@lru_cache(maxsize=64)
+def border_wheel_icon(border_color: str | None) -> QIcon:
+    """Ruleta del color del marco: muestra en el centro el color activo del marco."""
+    pm = QPixmap(44, 44)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    r = QRectF(3.5, 3.5, 15, 15)
+    g = QConicalGradient(r.center(), 90)
+    cols = PALETTE[:7]
+    for i, hx in enumerate(cols):
+        g.setColorAt(i / len(cols), QColor(hx))
+    g.setColorAt(1.0, QColor(cols[0]))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(g)
+    path = QPainterPath()
+    path.addEllipse(r)
+    inner = QPainterPath()
+    inner.addEllipse(QRectF(7.5, 7.5, 7.0, 7.0))
+    p.drawPath(path.subtracted(inner))
+    if border_color:
+        p.setBrush(QColor(border_color))
+        p.setPen(QPen(QColor(255, 255, 255, 150), 0.8))
+        p.drawEllipse(QPointF(11, 11), 2.7, 2.7)
+    else:
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#9aa0b0"), 1.2))
+        p.drawEllipse(QPointF(11, 11), 2.4, 2.4)
+        p.drawLine(QPointF(9.2, 12.8), QPointF(12.8, 9.2))
+    p.end()
+    return QIcon(pm)
+
+
+@lru_cache(maxsize=32)
+def color_dot_icon(hexcol: str) -> QIcon:
+    """Muestra circular de 14x14 px para menús de selección de color."""
+    pm = QPixmap(28, 28)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(255, 255, 255, 110), 1.0))
+    p.setBrush(QColor(hexcol))
+    p.drawEllipse(QRectF(2, 2, 10, 10))
     p.end()
     return QIcon(pm)
 
@@ -742,24 +804,9 @@ class PinnedWindow(QWidget):
         return None
 
     def cycle_border_color(self):
-        """Recorre la paleta base en loop y al final incluye 'Sin borde'."""
-        low = [c.lower() for c in PALETTE]
-        if self.border_color is None:
-            self.border_color = PALETTE[0]
-            self._flash("Borde: " + self.border_color.upper())
-        else:
-            cur = self.border_color.lower()
-            if cur in low:
-                idx = low.index(cur) + 1
-                if idx < len(PALETTE):
-                    self.border_color = PALETTE[idx]
-                    self._flash("Borde: " + self.border_color.upper())
-                else:
-                    self.border_color = None
-                    self._flash("Sin borde")
-            else:
-                self.border_color = PALETTE[0]
-                self._flash("Borde: " + self.border_color.upper())
+        """Recorre los colores del marco en loop y al final incluye 'Sin borde'."""
+        self.border_color = next_border_color(self.border_color)
+        self._flash("Borde: " + self.border_color.upper() if self.border_color else "Sin borde")
         self.update()
 
     def set_no_border(self):
@@ -988,6 +1035,9 @@ class PinnedWindow(QWidget):
         m.addAction("Eliminar  (X / Esc)", self.close_pin)
         m.addSeparator()
         m.addAction("Sin borde", self.set_no_border)
+        m.addAction(color_dot_icon(ACCENT), f"Color original ({ACCENT})",
+                    lambda: (setattr(self, "border_color", ACCENT),
+                             self._flash("Borde: " + ACCENT), self.update()))
         m.addAction("Cambiar color de borde en loop  (B)", self.cycle_border_color)
         m.addAction("Tamaño original 100%  (0)", lambda: self._set_size(self.base_w, self.base_h))
         m.addSeparator()
@@ -1040,9 +1090,8 @@ class Overlay(QWidget):
         self.pen_color = QColor(s.value("color", PALETTE[0], type=str)).name()
         self.pen_w = max(1, min(20, s.value("width", 4, type=int)))
         self.custom_color = s.value("custom_color", "", type=str)
-        self.beautify = False
-        self.borderless = False
-        self.beautify_theme = s.value("beautify_theme", 0, type=int) % len(BEAUTIFY_THEMES)
+        saved_border = s.value("border_color", ACCENT, type=str)
+        self.border_color: str | None = QColor(saved_border).name() if saved_border else None
 
         self.sel: QRect | None = None
         self.drag: dict | None = None
@@ -1125,16 +1174,11 @@ class Overlay(QWidget):
         row1.addSpacing(6)
         row1.addWidget(_sep())
         row1.addSpacing(6)
-        self.beautify_btn = self._tbtn(
-            "beautify",
-            "Ruleta de colores en loop  (B)\n"
-            "· Clic o B: siguiente color de la paleta en loop\n"
-            "· Elegir color abajo (1-9): cambia al color y sigue el loop desde ahí\n"
-            "· Clic derecho o Shift+B: dejar Sin borde",
-            checkable=False)
-        self.beautify_btn.clicked.connect(self._on_beautify_clicked)
+        self.beautify_btn = self._tbtn("beautify", "", checkable=False)
+        self.beautify_btn.clicked.connect(self._step_border_loop)
         self.beautify_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.beautify_btn.customContextMenuRequested.connect(lambda _: self._disable_beautify())
+        self.beautify_btn.customContextMenuRequested.connect(self._show_border_menu)
+        self._refresh_border_btn()
         self.pin_btn = self._tbtn("pin", "Fijar captura flotante en pantalla (solo borde)  (F)")
         self.pin_btn.clicked.connect(self.pin_capture)
         self.ocr_btn = self._tbtn("ocr", "Extraer texto de la imagen al portapapeles (OCR)  (O)")
@@ -1202,12 +1246,12 @@ class Overlay(QWidget):
         self.swatch_group.setExclusive(True)
         self.swatches = []
         for i, hexcol in enumerate(PALETTE):
-            sw = Swatch(hexcol, f"{hexcol}  ({i + 1})")
+            sw = Swatch(hexcol, f"Color de letras y marcas: {hexcol}  ({i + 1})")
             sw.clicked.connect(lambda _, s=sw: self._pick_swatch(s))
             self.swatch_group.addButton(sw)
             self.swatches.append(sw)
             r2.addWidget(sw)
-        self.custom_sw = Swatch(None, "Color personalizado (clic para elegir)")
+        self.custom_sw = Swatch(None, "Color personalizado para letras y marcas (clic para elegir)")
         if self.custom_color:
             self.custom_sw.set_color(self.custom_color)
         self.custom_sw.clicked.connect(lambda _: self._pick_swatch(self.custom_sw))
@@ -1258,6 +1302,7 @@ class Overlay(QWidget):
         self.wlabel.setFixedWidth(34)
         r2.addWidget(self.wlabel)
         self.dot = Dot()
+        self.dot.setToolTip("Color y grosor de letras y marcas")
         r2.addWidget(self.dot)
         r2.addStretch()
         root.addWidget(self.row2)
@@ -1302,11 +1347,17 @@ class Overlay(QWidget):
         self._width_dirty = True       # se guarda al cerrar, no en cada paso del slider
 
     def _set_color(self, c):
+        """Cambia SOLO el color de las letras y marcas (sin alterar el marco)."""
         self.pen_color = QColor(c).name()
-        self.borderless = False
         cfg().setValue("color", self.pen_color)
         self._sync_swatches()
         self.dot.set(self.pen_color, self.pen_w)
+        if self.text_edit is not None:
+            self.text_color = self.pen_color
+            self.text_edit.setStyleSheet(
+                f"QLineEdit{{background:rgba(0,0,0,70);color:{self.text_color};"
+                f"border:1px dashed {self.text_color};padding:0px 2px;"
+                f"selection-background-color:{ACCENT};}}")
         self.update()
 
     def _sync_swatches(self):
@@ -1321,27 +1372,69 @@ class Overlay(QWidget):
         for sw in self.swatches + [self.custom_sw]:
             sw.update()
 
+    def _pick_color_dialog(self, initial: str, title: str) -> QColor:
+        """Abre QColorDialog Qt por encima del overlay sin bloquear la captura."""
+        self.dialog_active.emit(True)
+        try:
+            dlg = QColorDialog(QColor(initial), self)
+            dlg.setWindowTitle(title)
+            dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+            dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            ok = dlg.exec()
+            c = dlg.selectedColor() if ok else QColor()
+        finally:
+            self.dialog_active.emit(False)
+            force_foreground_window(self)
+        return c
+
     def _pick_swatch(self, sw: Swatch):
         if sw is self.custom_sw:
-            self.dialog_active.emit(True)
-            try:
-                dlg = QColorDialog(QColor(self.pen_color), self)
-                dlg.setWindowTitle("Elige un color")
-                dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
-                dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-                ok = dlg.exec()
-                c = dlg.selectedColor() if ok else QColor()
-            finally:
-                self.dialog_active.emit(False)
+            c = self._pick_color_dialog(self.pen_color, "Elige color para letras y marcas")
             if c.isValid():
                 self.custom_sw.set_color(c)
                 cfg().setValue("custom_color", c.name())
                 self._set_color(c.name())
             else:
                 self._sync_swatches()
-            force_foreground_window(self)
         else:
             self._set_color(sw.col.name())
+
+    def _refresh_border_btn(self):
+        self.beautify_btn.setIcon(border_wheel_icon(self.border_color))
+        estado = self.border_color.upper() if self.border_color else "Sin borde"
+        self.beautify_btn.setToolTip(
+            f"Color del marco: {estado}  (B)\n"
+            "(Solo cambia el marco; la paleta de abajo cambia letras y marcas)\n"
+            "· Clic o B: siguiente color del marco en loop\n"
+            "· Clic derecho: menú del marco / elegir color\n"
+            "· Shift+B: dejar Sin borde")
+
+    def _set_border_color(self, c: str | None):
+        """Cambia SOLO el color del marco (o Sin borde), sin alterar letras ni marcas."""
+        self.border_color = QColor(c).name() if c else None
+        cfg().setValue("border_color", self.border_color or "")
+        self._refresh_border_btn()
+        self.update()
+
+    def _step_border_loop(self):
+        self._set_border_color(next_border_color(self.border_color))
+
+    def _show_border_menu(self, pos: QPoint):
+        m = QMenu(self)
+        m.addAction("Sin borde  (Shift+B)", lambda: self._set_border_color(None))
+        m.addAction(color_dot_icon(ACCENT), f"Original ({ACCENT.upper()})",
+                    lambda: self._set_border_color(ACCENT))
+        m.addAction("Elegir color para el marco…", self._pick_custom_border_color)
+        m.addSeparator()
+        for i, hexcol in enumerate(PALETTE):
+            m.addAction(color_dot_icon(hexcol), f"Marco {hexcol.upper()}",
+                        lambda _, col=hexcol: self._set_border_color(col))
+        m.exec(self.beautify_btn.mapToGlobal(pos))
+
+    def _pick_custom_border_color(self):
+        c = self._pick_color_dialog(self.border_color or ACCENT, "Elige color para el marco")
+        if c.isValid():
+            self._set_border_color(c.name())
 
     def _change_folder(self):
         self.dialog_active.emit(True)
@@ -1433,7 +1526,7 @@ class Overlay(QWidget):
 
     def _label_geom(self, s: QRect):
         label = f"{round(s.width() * self.dpr)} × {round(s.height() * self.dpr)} px"
-        if self.borderless:
+        if not self.border_color:
             label += "  ·  Sin borde"
         lw = _fm(12, False).horizontalAdvance(label) + 16
         ly = s.top() - 26 if s.top() > 30 else s.top() + 6
@@ -1495,14 +1588,14 @@ class Overlay(QWidget):
             if self.cur:
                 draw_annotation(p, self.cur, self.img, self.dpr)
 
-            if self.borderless:
+            if not self.border_color:
                 dash = QPen(QColor(255, 255, 255, 95), 1.0, Qt.PenStyle.DashLine)
                 p.setPen(dash)
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRect(QRectF(s))
             else:
-                # Borde siempre fino (1.5 px), jamás grueso
-                p.setPen(QPen(QColor(self.pen_color), 1.5))
+                # Marco fino (1.5 px) con su propio color, separado de las marcas
+                p.setPen(QPen(QColor(self.border_color), 1.5))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRect(QRectF(s))
             if not self.cur:
@@ -1836,9 +1929,9 @@ class Overlay(QWidget):
                 self._set_tool(TOOL_KEYS[t])
             elif t == "b":
                 if shift:
-                    self._disable_beautify()
+                    self._set_border_color(None)
                 else:
-                    self._step_beautify_loop()
+                    self._step_border_loop()
             elif t == "f":
                 self.pin_capture()
             elif t == "o":
@@ -1851,37 +1944,6 @@ class Overlay(QWidget):
                 self.wslider.setValue(self.pen_w + 1)
 
     # ---------- acciones ----------
-    def _on_beautify_clicked(self):
-        self._step_beautify_loop()
-
-    def _step_beautify_loop(self):
-        """Recorre la paleta base en loop desde el color actual y al final pasa por 'Sin borde'."""
-        if self.borderless:
-            self.borderless = False
-            self._set_color(PALETTE[0])
-            return
-        low = [c.lower() for c in PALETTE]
-        cur = self.pen_color.lower()
-        if cur in low:
-            idx = low.index(cur) + 1
-            if idx < len(PALETTE):
-                self._set_color(PALETTE[idx])
-            else:
-                self._disable_beautify()
-        else:
-            self._set_color(PALETTE[0])
-
-    def _advance_palette_color(self):
-        low = [c.lower() for c in PALETTE]
-        cur = self.pen_color.lower()
-        idx = (low.index(cur) + 1) % len(PALETTE) if cur in low else 0
-        self._set_color(PALETTE[idx])
-
-    def _disable_beautify(self):
-        self.beautify = False
-        self.borderless = True
-        self.update()
-
     def undo(self):
         self._commit_text()
         if self.annots:
@@ -1918,7 +1980,7 @@ class Overlay(QWidget):
                 draw_annotation(p, a, self.img, self.dpr)
             p.end()
         if beautify:
-            img = apply_beautifier(img, self.dpr, self.pen_color)
+            img = apply_beautifier(img, self.dpr, self.border_color or ACCENT)
         return img
 
     def pin_capture(self):
@@ -1927,7 +1989,7 @@ class Overlay(QWidget):
         if img is None or not self.sel:
             return
         gpos = self.mapToGlobal(self.sel.topLeft())
-        bcol = "" if self.borderless else self.pen_color
+        bcol = self.border_color or ""
         self.pinned.emit(img, gpos, self.dpr, bcol)
         self.cancel()
 
@@ -2233,6 +2295,8 @@ class App(QObject):
         tool_icon("copy", "#ffffff")
         tool_icon("save", "#ffffff")
         tool_icon("close", "#fecaca")
+        border_wheel_icon(ACCENT)
+        border_wheel_icon(None)
         for sz in (11, 12, 13, 14, 16):
             _fm(sz, False)
             _fm(sz, True)

@@ -48,33 +48,74 @@ def generate_store_icons():
 
 
 def _draw_mock_desktop(p: QPainter, w: int, h: int):
+    # Fondo con estilo de escritorio Windows 11 nativo
     grad = QLinearGradient(0, 0, w, h)
-    grad.setColorAt(0.0, QColor("#0f172a"))
-    grad.setColorAt(0.5, QColor("#1e1b4b"))
+    grad.setColorAt(0.0, QColor("#101726"))
+    grad.setColorAt(0.5, QColor("#1e293b"))
     grad.setColorAt(1.0, QColor("#0f172a"))
     p.fillRect(0, 0, w, h, grad)
 
-    # Ventana simulada de código/dashboard
-    win = QRectF(260, 160, 1400, 740)
+    # Ventana simulada de Windows (estilo Fluent / Windows 11 puro)
+    win = QRectF(260, 150, 1400, 750)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 110))
-    p.drawRoundedRect(win.adjusted(0, 14, 0, 14), 16, 16)
-    p.setBrush(QColor("#161922"))
-    p.setPen(QPen(QColor("#2e3446"), 2))
-    p.drawRoundedRect(win, 16, 16)
+    p.setBrush(QColor(0, 0, 0, 90))
+    p.drawRoundedRect(win.adjusted(0, 10, 0, 10), 8, 8)
+    p.setBrush(QColor("#202020"))
+    p.setPen(QPen(QColor("#333333"), 1.5))
+    p.drawRoundedRect(win, 8, 8)
 
-    # Barra de título con 3 puntos
-    for i, col in enumerate(("#ff5f56", "#ffbd2e", "#27c93f")):
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(col))
-        p.drawEllipse(QPointF(295 + i * 24, 192), 7, 7)
+    # Barra de título estilo Windows 11 (controles a la DERECHA: Minimizar, Maximizar, Cerrar)
+    title_bar = QRectF(260, 150, 1400, 42)
+    p.setBrush(QColor("#2b2b2b"))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(title_bar, 8, 8)
+    p.drawRect(QRectF(260, 175, 1400, 17))
 
-    f_title = QFont("Segoe UI", 13)
-    f_title.setBold(True)
+    # Icono de app y título a la izquierda (Windows standard)
+    p.drawPixmap(275, 160, draw_icon(22))
+    f_title = QFont("Segoe UI", 11)
     p.setFont(f_title)
-    p.setPen(QColor("#9aa0b0"))
-    p.drawText(QRectF(380, 176, 500, 32), Qt.AlignmentFlag.AlignVCenter,
-               "ClearShot Pro — Captura 4K Lossless para Windows")
+    p.setPen(QColor("#cccccc"))
+    p.drawText(QRectF(305, 150, 500, 42), Qt.AlignmentFlag.AlignVCenter,
+               "ClearShot Pro — Captura de pantalla para Windows 11 / 10")
+
+    # Botones nativos de Windows a la derecha: [ — ] [ □ ] [ ✕ ]
+    btn_w = 46
+    # Minimizar
+    p.setPen(QPen(QColor("#a0a0a0"), 1.2))
+    p.drawLine(1520 + 17, 171, 1520 + 29, 171)
+    # Maximizar
+    p.drawRect(1566 + 17, 165, 12, 12)
+    # Cerrar
+    p.drawLine(1612 + 17, 165, 1612 + 29, 177)
+    p.drawLine(1612 + 29, 165, 1612 + 17, 177)
+
+    # Barra de tareas nativa de Windows 11 abajo (Taskbar centrada)
+    tb = QRectF(0, h - 52, w, 52)
+    p.setBrush(QColor(28, 28, 30, 245))
+    p.setPen(QPen(QColor("#383838"), 1))
+    p.drawRect(tb)
+    # Iconos centrados de la barra de tareas de Windows 11
+    start_x = (w - 300) // 2
+    # Icono de Windows (4 cuadrados azules)
+    for row in (0, 1):
+        for col in (0, 1):
+            p.setBrush(QColor("#0078d4"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRect(QRectF(start_x + col * 10, h - 38 + row * 10, 8, 8))
+    # Icono de búsqueda / lupa Windows
+    p.setPen(QPen(QColor("#888888"), 1.8))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QPointF(start_x + 45, h - 26), 6, 6)
+    p.drawLine(start_x + 49, h - 22, start_x + 55, h - 16)
+    # Icono ClearShot en la barra de tareas activo
+    p.drawPixmap(start_x + 75, h - 40, draw_icon(28))
+    p.setBrush(QColor(ACCENT))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(QRectF(start_x + 83, h - 8, 12, 3), 1.5, 1.5)
+    # Icono Explorador
+    p.setBrush(QColor("#e6b800"))
+    p.drawRoundedRect(QRectF(start_x + 120, h - 38, 26, 22), 3, 3)
 
     # Tarjetas y gráficos dentro de la ventana simulada
     cards = [
