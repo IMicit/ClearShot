@@ -1,15 +1,16 @@
 """
-ClearShot - Capturador de pantalla estilo Lightshot, SIN pérdida de calidad.
+FizzShot - Capturador de pantalla estilo Lightshot, SIN pérdida de calidad.
 
 - Captura a la resolución física real de la pantalla (respeta escalado HiDPI).
 - Guarda en PNG (lossless) y copia al portapapeles sin recomprimir.
-- Guardar va SIEMPRE a la carpeta configurada (por defecto Imágenes\\ClearShot).
-  Se cambia desde la bandeja o desde el botón de carpeta de la barra.
+- Crea y usa automáticamente una carpeta para las capturas (por defecto Imágenes\\FizzShot).
+  Se cambia desde la bandeja, el tutorial inicial o el botón de carpeta de la barra.
 - Herramientas: área, lápiz, línea, flecha, rectángulo, elipse, resaltador,
   texto, números de paso y pixelado para ocultar datos.
 - Funciones Pro: fijar captura flotante en pantalla (F), extraer texto con OCR
-  nativo sin internet (O) y modo Fondo bonito con degradado y sombra (B).
-- Atajo global: Impr Pant (o Ctrl+Alt+S). Corre en la bandeja del sistema.
+  nativo sin internet (O) y color de marco personalizable (B).
+- Atajo global personalizable: Impr Pant por defecto (+ respaldo Ctrl+Alt+S).
+  Corre en la bandeja del sistema e incluye tutorial interactivo de primer uso.
 """
 import math
 import os
@@ -32,8 +33,9 @@ try:
                                QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
                                QPen, QPixmap, QPolygonF)
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup,
-                                   QColorDialog, QFileDialog, QFrame, QHBoxLayout,
-                                   QLabel, QLineEdit, QMenu, QSlider,
+                                   QColorDialog, QDialog, QFileDialog, QFrame,
+                                   QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                                   QMenu, QPushButton, QSlider, QStackedWidget,
                                    QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 except ImportError:
     from PyQt6.QtCore import (QAbstractNativeEventFilter, QDir, QEvent, QLockFile,
@@ -44,10 +46,12 @@ except ImportError:
                              QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
                              QPen, QPixmap, QPolygonF)
     from PyQt6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup,
-                                 QColorDialog, QFileDialog, QFrame, QHBoxLayout,
-                                 QLabel, QLineEdit, QMenu, QSlider,
+                                 QColorDialog, QDialog, QFileDialog, QFrame,
+                                 QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                                 QMenu, QPushButton, QSlider, QStackedWidget,
                                  QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
+APP_NAME = "FizzShot"
 ACCENT = "#7C4DFF"
 PALETTE = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c2e0",
            "#1e90ff", "#af52de", "#ffffff", "#000000"]
@@ -121,6 +125,118 @@ QToolButton#wminus:pressed, QToolButton#wplus:pressed {{ background:{ACCENT}; }}
 # ============================================================ configuración
 _settings: QSettings | None = None
 
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+VK_SNAPSHOT = 0x2C
+DEFAULT_HOTKEY = (0, VK_SNAPSHOT, "Impr Pant")
+BACKUP_HOTKEY = (MOD_CONTROL | MOD_ALT, ord("S"), "Ctrl+Alt+S")
+HOTKEY_PRESETS = [
+    ("Impr Pant", 0, VK_SNAPSHOT),
+    ("F9", 0, 0x78),
+    ("Ctrl+Shift+A", MOD_CONTROL | MOD_SHIFT, ord("A")),
+    ("Alt+Q", MOD_ALT, ord("Q")),
+]
+
+# Teclas que se permiten usar solas (sin Ctrl/Alt) como atajo global
+_BARE_ALLOWED_VKS = {
+    VK_SNAPSHOT,
+    0x2D,  # Insert
+    0x13,  # Pausa
+    0x91,  # Bloq Despl
+    *range(0x70, 0x7C),  # F1..F12
+}
+
+_MODIFIER_QT_KEYS = {
+    Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_AltGr,
+    Qt.Key.Key_Meta, Qt.Key.Key_CapsLock, Qt.Key.Key_NumLock,
+    Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+}
+
+_FORBIDDEN_QT_KEYS = {
+    Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter,
+    Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Backspace,
+}
+
+_SPECIAL_QT_TO_VK: dict[int, tuple[int, str]] = {
+    int(Qt.Key.Key_Print): (VK_SNAPSHOT, "Impr Pant"),
+    int(Qt.Key.Key_Insert): (0x2D, "Insert"),
+    int(Qt.Key.Key_Delete): (0x2E, "Supr"),
+    int(Qt.Key.Key_Pause): (0x13, "Pausa"),
+    int(Qt.Key.Key_ScrollLock): (0x91, "Bloq Despl"),
+    int(Qt.Key.Key_Home): (0x24, "Inicio"),
+    int(Qt.Key.Key_End): (0x23, "Fin"),
+    int(Qt.Key.Key_PageUp): (0x21, "Re Pág"),
+    int(Qt.Key.Key_PageDown): (0x22, "Av Pág"),
+    int(Qt.Key.Key_Space): (0x20, "Espacio"),
+    int(Qt.Key.Key_Up): (0x26, "↑"),
+    int(Qt.Key.Key_Down): (0x28, "↓"),
+    int(Qt.Key.Key_Left): (0x25, "←"),
+    int(Qt.Key.Key_Right): (0x27, "→"),
+}
+
+
+def format_hotkey(mods: int, key_name: str) -> str:
+    parts = []
+    if mods & MOD_CONTROL:
+        parts.append("Ctrl")
+    if mods & MOD_ALT:
+        parts.append("Alt")
+    if mods & MOD_SHIFT:
+        parts.append("Shift")
+    parts.append(key_name)
+    return "+".join(parts)
+
+
+def qt_key_event_to_hotkey(e) -> tuple[int, int, str] | tuple[None, None, str]:
+    """Convierte un QKeyEvent en (mods, vk, etiqueta) para RegisterHotKey.
+    Si la tecla se ignora (solo modificador) devuelve (None, None, '').
+    Si no es válida, devuelve (None, None, mensaje_de_error)."""
+    key = e.key()
+    nvk = int(e.nativeVirtualKey()) if hasattr(e, "nativeVirtualKey") else 0
+    if key in _MODIFIER_QT_KEYS and nvk != VK_SNAPSHOT:
+        return None, None, ""
+    if key in _FORBIDDEN_QT_KEYS:
+        return None, None, "Esa tecla está reservada por el sistema. Prueba otra."
+
+    qmods = e.modifiers()
+    mods = 0
+    if qmods & Qt.KeyboardModifier.ControlModifier:
+        mods |= MOD_CONTROL
+    if qmods & Qt.KeyboardModifier.AltModifier:
+        mods |= MOD_ALT
+    if qmods & Qt.KeyboardModifier.ShiftModifier:
+        mods |= MOD_SHIFT
+
+    vk, name = None, ""
+    if nvk == VK_SNAPSHOT or key == Qt.Key.Key_Print:
+        vk, name = VK_SNAPSHOT, "Impr Pant"
+    elif int(Qt.Key.Key_F1) <= int(key) <= int(Qt.Key.Key_F12):
+        idx = int(key) - int(Qt.Key.Key_F1)
+        vk, name = 0x70 + idx, f"F{idx + 1}"
+    elif int(Qt.Key.Key_A) <= int(key) <= int(Qt.Key.Key_Z):
+        ch = chr(ord("A") + int(key) - int(Qt.Key.Key_A))
+        vk, name = ord(ch), ch
+    elif int(Qt.Key.Key_0) <= int(key) <= int(Qt.Key.Key_9):
+        ch = chr(ord("0") + int(key) - int(Qt.Key.Key_0))
+        vk, name = ord(ch), ch
+    elif int(key) in _SPECIAL_QT_TO_VK:
+        vk, name = _SPECIAL_QT_TO_VK[int(key)]
+    elif 0x41 <= nvk <= 0x5A:
+        vk, name = nvk, chr(nvk)
+    elif 0x30 <= nvk <= 0x39:
+        vk, name = nvk, chr(nvk)
+
+    if vk is None:
+        return None, None, "Tecla no compatible. Usa Impr Pant, F1–F12 o Ctrl/Alt + letra o número."
+
+    has_ctrl_or_alt = bool(mods & (MOD_CONTROL | MOD_ALT))
+    if vk not in _BARE_ALLOWED_VKS and not has_ctrl_or_alt:
+        return (None, None,
+                f"Para usar '{name}', combínala con Ctrl o Alt (ej. Ctrl+Shift+{name} o Alt+{name}).")
+
+    return mods, vk, format_hotkey(mods, name)
+
 
 def cfg() -> QSettings:
     """Instancia única de QSettings (antes se creaba una nueva en cada llamada)."""
@@ -133,7 +249,7 @@ def cfg() -> QSettings:
 def default_dir() -> Path:
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
     root = Path(base) if base else Path.home() / "Pictures"
-    return root / "ClearShot"
+    return root / APP_NAME
 
 
 def get_save_dir() -> Path:
@@ -141,14 +257,66 @@ def get_save_dir() -> Path:
     return Path(v) if v else default_dir()
 
 
+def ensure_save_dir() -> Path:
+    """Crea la carpeta de capturas automáticamente si aún no existe."""
+    d = get_save_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
 def set_save_dir(p: Path):
     s = cfg()
     s.setValue("save_dir", str(p))
     s.sync()
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+
+def get_capture_hotkey() -> tuple[int, int, str]:
+    """Devuelve (mods, vk, etiqueta) del atajo global de captura configurado."""
+    s = cfg()
+    vk = s.value("hotkey_vk", DEFAULT_HOTKEY[1], type=int)
+    mods = s.value("hotkey_mods", DEFAULT_HOTKEY[0], type=int)
+    label = s.value("hotkey_label", DEFAULT_HOTKEY[2], type=str)
+    if not vk or not label:
+        return DEFAULT_HOTKEY
+    return int(mods), int(vk), str(label)
+
+
+def set_capture_hotkey(mods: int, vk: int, label: str):
+    s = cfg()
+    s.setValue("hotkey_mods", int(mods))
+    s.setValue("hotkey_vk", int(vk))
+    s.setValue("hotkey_label", str(label))
+    s.sync()
+
+
+def is_windows_snipping_prtsc_enabled() -> bool:
+    """Devuelve True si Windows 10/11 tiene activada la opción de abrir Recortes con Impr Pant."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Keyboard") as k:
+            val, _ = winreg.QueryValueEx(k, "PrintScreenKeyForSnippingEnabled")
+            return bool(val)
+    except OSError:
+        return False
+
+
+def open_windows_prtsc_settings():
+    """Abre directamente la página de Windows para liberar Impr Pant de Recortes."""
+    QDesktopServices.openUrl(QUrl("ms-settings:easeofaccess-keyboard"))
 
 
 def pick_folder(parent=None) -> Path | None:
     """Pide una carpeta y la guarda como destino definitivo."""
+    ensure_save_dir()
     d = QFileDialog.getExistingDirectory(
         parent, "Elige la carpeta donde se guardarán las capturas",
         str(get_save_dir()))
@@ -2228,34 +2396,831 @@ def force_foreground_window(widget: QWidget):
     widget.setFocus()
 
 
+# ============================================================ diálogos (atajo y tutorial)
+DIALOG_QSS = f"""
+QDialog {{ background:#14161d; color:#e8e8ee; font-family:'Segoe UI'; }}
+QLabel {{ color:#e8e8ee; background:transparent; }}
+QLabel#title {{ font-size:19px; font-weight:700; color:#ffffff; }}
+QLabel#subtitle {{ font-size:12px; color:#9aa0b0; }}
+QLabel#section {{ font-size:14px; font-weight:600; color:#ffffff; }}
+QLabel#muted {{ font-size:12px; color:#9aa0b0; }}
+QLabel#badge {{
+    background:#232736; color:#ffffff; border:1px solid {ACCENT};
+    border-radius:8px; padding:6px 14px; font-size:14px; font-weight:700;
+}}
+QLabel#pathbox {{
+    background:#101218; color:#00C2E0; border:1px solid #2b3040;
+    border-radius:8px; padding:8px 12px; font-family:'Consolas','Segoe UI'; font-size:12px;
+}}
+QFrame#card {{
+    background:#1b1e28; border:1px solid #2b3040; border-radius:12px;
+}}
+QFrame#accentcard {{
+    background:#1d1b2e; border:1px solid #4c3a8a; border-radius:12px;
+}}
+QFrame#warncard {{
+    background:#261f16; border:1px solid #8a5a2b; border-radius:10px;
+}}
+QFrame#divider {{ background:#262a38; border:none; max-height:1px; }}
+QLineEdit {{
+    background:#101218; color:#ffffff; border:1px solid #353b4d;
+    border-radius:8px; padding:7px 10px; font-size:13px;
+}}
+QLineEdit:focus {{ border-color:{ACCENT}; }}
+QPushButton {{
+    background:#252936; color:#e8e8ee; border:1px solid #353b4d;
+    border-radius:8px; padding:7px 14px; font-size:12px; font-weight:600;
+}}
+QPushButton:hover {{ background:#2f3445; border-color:#485068; }}
+QPushButton:pressed {{ background:#202430; }}
+QPushButton:disabled {{ color:#62687a; background:#1c1f29; border-color:#262a36; }}
+QPushButton#primary {{
+    background:{ACCENT}; color:#ffffff; border:1px solid #9170ff;
+    padding:8px 18px;
+}}
+QPushButton#primary:hover {{ background:#8d62ff; }}
+QPushButton#primary:pressed {{ background:#6838ee; }}
+QPushButton#ghost {{
+    background:transparent; color:#9aa0b0; border:none; padding:7px 10px;
+}}
+QPushButton#ghost:hover {{ color:#ffffff; background:#232734; }}
+QPushButton#chip {{
+    background:#1f2330; color:#d7dbe8; border:1px solid #32384a;
+    border-radius:7px; padding:5px 11px; font-size:12px; font-weight:600;
+}}
+QPushButton#chip:hover {{ border-color:{ACCENT}; color:#ffffff; background:#272b3b; }}
+QPushButton#steppill {{
+    background:#1e222e; color:#8f96a8; border:1px solid #2c3142;
+    border-radius:8px; padding:5px 12px; font-size:11px; font-weight:600;
+}}
+QPushButton#steppill:checked {{
+    background:{ACCENT}; color:#ffffff; border-color:#9170ff;
+}}
+QPushButton#recorder {{
+    background:#101218; color:#ffffff; border:2px dashed #3d445c;
+    border-radius:10px; padding:14px 16px; font-size:15px; font-weight:700;
+}}
+QPushButton#recorder:hover {{ border-color:#687296; }}
+QPushButton#recorder[recording="true"] {{
+    background:#1b1730; color:#c4b5fd; border:2px solid {ACCENT};
+}}
+"""
+
+
+def _center_on_cursor_screen(win: QWidget):
+    scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+    if not scr:
+        return
+    ag = scr.availableGeometry()
+    win.adjustSize()
+    x = ag.x() + max(0, (ag.width() - win.width()) // 2)
+    y = ag.y() + max(0, (ag.height() - win.height()) // 2)
+    win.move(x, y)
+
+
+class HotkeyRecorder(QPushButton):
+    """Botón interactivo que captura la siguiente tecla o combinación presionada.
+    También escucha keyReleaseEvent porque en Windows Impr Pant suele llegar solo al soltar."""
+    captured = pyqtSignal(int, int, str)
+    invalid = pyqtSignal(str)
+    recording_changed = pyqtSignal(bool)
+
+    def __init__(self, initial_label: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("recorder")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._label = initial_label
+        self._recording = False
+        self._refresh_visual()
+        self.clicked.connect(self.start_recording)
+
+    def set_hotkey_label(self, label: str):
+        self._label = label
+        self._recording = False
+        self._refresh_visual()
+
+    def start_recording(self):
+        self._recording = True
+        self.setFocus()
+        self._refresh_visual()
+        self.recording_changed.emit(True)
+
+    def stop_recording(self):
+        if self._recording:
+            self._recording = False
+            self._refresh_visual()
+            self.recording_changed.emit(False)
+
+    def _refresh_visual(self):
+        self.setProperty("recording", "true" if self._recording else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        if self._recording:
+            self.setText("Presiona la nueva tecla o combinación…  (Esc cancela)")
+        else:
+            self.setText(f"{self._label}   ·   Clic para cambiar")
+
+    def focusOutEvent(self, e):
+        self.stop_recording()
+        super().focusOutEvent(e)
+
+    def _handle_key(self, e):
+        if not self._recording:
+            return False
+        if e.key() == Qt.Key.Key_Escape:
+            self.stop_recording()
+            e.accept()
+            return True
+        mods, vk, info = qt_key_event_to_hotkey(e)
+        if mods is None:
+            if info:
+                self.invalid.emit(info)
+            e.accept()
+            return True
+        self._label = info
+        self._recording = False
+        self._refresh_visual()
+        self.recording_changed.emit(False)
+        self.captured.emit(mods, vk, info)
+        e.accept()
+        return True
+
+    def keyPressEvent(self, e):
+        if self._handle_key(e):
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        # En Windows, Impr Pant (VK_SNAPSHOT = 0x2C) muchas veces solo dispara keyRelease
+        nvk = int(e.nativeVirtualKey()) if hasattr(e, "nativeVirtualKey") else 0
+        if self._recording and (e.key() == Qt.Key.Key_Print or nvk == VK_SNAPSHOT):
+            if self._handle_key(e):
+                return
+        super().keyReleaseEvent(e)
+
+
+class HotkeyDialog(QDialog):
+    """Ventana para cambiar el atajo global de captura con validación en vivo."""
+    hotkey_changed = pyqtSignal(str)
+
+    def __init__(self, app_ctrl, parent=None):
+        super().__init__(parent)
+        self._app = app_ctrl
+        self.setWindowTitle(f"{APP_NAME} — Cambiar tecla de captura")
+        self.setWindowIcon(make_icon())
+        self.setStyleSheet(DIALOG_QSS)
+        self.setFixedWidth(480)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        cur_mods, cur_vk, cur_label = get_capture_hotkey()
+        self._cand = (cur_mods, cur_vk, cur_label)
+        self._paused = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 20)
+        root.setSpacing(14)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        ico = QLabel()
+        ico.setPixmap(draw_icon(34))
+        hdr.addWidget(ico)
+        tbox = QVBoxLayout()
+        tbox.setSpacing(2)
+        t1 = QLabel("Cambiar tecla de captura")
+        t1.setObjectName("title")
+        t2 = QLabel("Elige cualquier tecla o combinación para abrir FizzShot al instante.")
+        t2.setObjectName("subtitle")
+        t2.setWordWrap(True)
+        tbox.addWidget(t1)
+        tbox.addWidget(t2)
+        hdr.addLayout(tbox, 1)
+        root.addLayout(hdr)
+
+        card = QFrame()
+        card.setObjectName("card")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(16, 14, 16, 14)
+        cl.setSpacing(10)
+
+        lbl_cap = QLabel("Tecla principal de captura")
+        lbl_cap.setObjectName("section")
+        cl.addWidget(lbl_cap)
+
+        self.recorder = HotkeyRecorder(cur_label, self)
+        self.recorder.captured.connect(self._on_captured)
+        self.recorder.invalid.connect(self._on_invalid)
+        self.recorder.recording_changed.connect(self._on_rec_changed)
+        cl.addWidget(self.recorder)
+
+        self.status_lbl = QLabel(
+            "Haz clic arriba y presiona tu tecla (ej. Impr Pant, F9, Alt+Q o Ctrl+Shift+A).")
+        self.status_lbl.setObjectName("muted")
+        self.status_lbl.setWordWrap(True)
+        cl.addWidget(self.status_lbl)
+
+        preset_lbl = QLabel("Atajos rápidos sugeridos:")
+        preset_lbl.setObjectName("muted")
+        cl.addWidget(preset_lbl)
+
+        prow = QHBoxLayout()
+        prow.setSpacing(6)
+        for label, mods, vk in HOTKEY_PRESETS:
+            b = QPushButton(label)
+            b.setObjectName("chip")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _, m=mods, v=vk, l=label: self._select_preset(m, v, l))
+            prow.addWidget(b)
+        prow.addStretch()
+        cl.addLayout(prow)
+        root.addWidget(card)
+
+        prtsc_box = QFrame()
+        prtsc_box.setObjectName("warncard" if is_windows_snipping_prtsc_enabled() else "accentcard")
+        pl = QHBoxLayout(prtsc_box)
+        pl.setContentsMargins(14, 10, 14, 10)
+        pl.setSpacing(10)
+        pmsg = (
+            "Recortes de Windows está ocupando Impr Pant. Desactívalo en Windows para que "
+            f"{APP_NAME} lo reemplace, o elige otra tecla arriba."
+            if is_windows_snipping_prtsc_enabled()
+            else f"¿Quieres que {APP_NAME} reemplace la tecla Impr Pant de Windows? "
+            f"Asegúrate de tener desactivado Recortes en Windows (respaldo: {BACKUP_HOTKEY[2]})."
+        )
+        note = QLabel(pmsg)
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        pl.addWidget(note, 1)
+        win_btn = QPushButton("Ajustes de Windows")
+        win_btn.setObjectName("chip")
+        win_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        win_btn.setToolTip("Abrir Configuración de Windows → Teclado → Impr Pant")
+        win_btn.clicked.connect(open_windows_prtsc_settings)
+        pl.addWidget(win_btn)
+        root.addWidget(prtsc_box)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        self.reset_btn = QPushButton("Restaurar Impr Pant")
+        self.reset_btn.setObjectName("ghost")
+        self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_btn.clicked.connect(
+            lambda: self._select_preset(DEFAULT_HOTKEY[0], DEFAULT_HOTKEY[1], DEFAULT_HOTKEY[2]))
+        btns.addWidget(self.reset_btn)
+        btns.addStretch()
+        cancel_btn = QPushButton("Cancelar")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        self.save_btn = QPushButton("Guardar atajo")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_btn.clicked.connect(self._save)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(self.save_btn)
+        root.addLayout(btns)
+
+        self._pause_global()
+        _center_on_cursor_screen(self)
+
+    def _pause_global(self):
+        if not self._paused and self._app is not None:
+            self._app.pause_capture_hotkeys()
+            self._paused = True
+
+    def _resume_global(self):
+        if self._paused and self._app is not None:
+            self._app.apply_capture_hotkeys()
+            self._paused = False
+
+    def _set_status(self, text: str, kind: str = "muted"):
+        colors = {"muted": "#9aa0b0", "ok": "#4ade80", "err": "#f87171", "info": "#c4b5fd"}
+        self.status_lbl.setStyleSheet(f"color:{colors.get(kind, '#9aa0b0')}; font-size:12px;")
+        self.status_lbl.setText(text)
+
+    def _on_rec_changed(self, active: bool):
+        if active:
+            self._set_status(
+                "Escuchando teclado… Presiona Impr Pant, F1–F12 o Ctrl/Alt + una tecla.", "info")
+
+    def _on_invalid(self, msg: str):
+        self._set_status(msg, "err")
+
+    def _on_captured(self, mods: int, vk: int, label: str):
+        self._cand = (mods, vk, label)
+        self._set_status(f"Combinación lista: {label}. Pulsa 'Guardar atajo' para aplicarla.", "ok")
+
+    def _select_preset(self, mods: int, vk: int, label: str):
+        self._cand = (mods, vk, label)
+        self.recorder.set_hotkey_label(label)
+        self._set_status(f"Combinación lista: {label}. Pulsa 'Guardar atajo' para aplicarla.", "ok")
+
+    def _save(self):
+        mods, vk, label = self._cand
+        if self._app is not None:
+            ok, msg = self._app.test_and_set_hotkey(mods, vk, label)
+            if not ok:
+                self._set_status(msg, "err")
+                return
+            self._paused = False
+        else:
+            set_capture_hotkey(mods, vk, label)
+        self.hotkey_changed.emit(label)
+        self.accept()
+
+    def done(self, result: int):
+        self._resume_global()
+        super().done(result)
+
+
+class NewFolderDialog(QDialog):
+    """Diálogo rápido para crear una nueva carpeta de capturas y elegir su ubicación."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{APP_NAME} — Crear carpeta de capturas")
+        self.setWindowIcon(make_icon())
+        self.setStyleSheet(DIALOG_QSS)
+        self.setFixedWidth(500)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        base_str = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+        self._base_dir = Path(base_str) if base_str else Path.home() / "Pictures"
+        self.created_path: Path | None = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        t = QLabel("Crear carpeta para tus capturas")
+        t.setObjectName("title")
+        root.addWidget(t)
+
+        loc_row = QHBoxLayout()
+        loc_row.setSpacing(8)
+        self.base_lbl = QLabel()
+        self.base_lbl.setObjectName("muted")
+        self.base_lbl.setWordWrap(True)
+        loc_row.addWidget(self.base_lbl, 1)
+        pick_base = QPushButton("Cambiar ubicación…")
+        pick_base.setObjectName("chip")
+        pick_base.setCursor(Qt.CursorShape.PointingHandCursor)
+        pick_base.clicked.connect(self._pick_base)
+        loc_row.addWidget(pick_base)
+        root.addLayout(loc_row)
+
+        lbl_name = QLabel("Nombre de la nueva carpeta:")
+        lbl_name.setObjectName("section")
+        root.addWidget(lbl_name)
+
+        self.name_edit = QLineEdit(APP_NAME)
+        self.name_edit.selectAll()
+        self.name_edit.textChanged.connect(self._update_preview)
+        root.addWidget(self.name_edit)
+
+        self.preview_lbl = QLabel()
+        self.preview_lbl.setObjectName("pathbox")
+        self.preview_lbl.setWordWrap(True)
+        self.preview_lbl.setMinimumHeight(44)
+        root.addWidget(self.preview_lbl)
+
+        self.err_lbl = QLabel("")
+        self.err_lbl.setStyleSheet("color:#f87171; font-size:12px;")
+        self.err_lbl.hide()
+        root.addWidget(self.err_lbl)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        btns.addStretch()
+        cancel = QPushButton("Cancelar")
+        cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel.clicked.connect(self.reject)
+        self.ok_btn = QPushButton("Crear y usar carpeta")
+        self.ok_btn.setObjectName("primary")
+        self.ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ok_btn.clicked.connect(self._create)
+        btns.addWidget(cancel)
+        btns.addWidget(self.ok_btn)
+        root.addLayout(btns)
+
+        self._update_preview()
+        _center_on_cursor_screen(self)
+
+    def _pick_base(self):
+        d = QFileDialog.getExistingDirectory(
+            self, "Elige dónde crear la carpeta", str(self._base_dir))
+        if d:
+            self._base_dir = Path(d)
+            self._update_preview()
+
+    def _clean_name(self) -> str:
+        raw = self.name_edit.text().strip()
+        return raw.strip(". ")
+
+    def _update_preview(self):
+        name = self._clean_name()
+        self.base_lbl.setText(f"Ubicación base: {self._base_dir}")
+        bad = any(ch in name for ch in '<>:"/\\|?*')
+        if not name or bad:
+            self.preview_lbl.setText(str(self._base_dir / "..."))
+            self.ok_btn.setEnabled(False)
+            if bad:
+                self.err_lbl.setText("El nombre no puede contener caracteres como \\ / : * ? \" < > |")
+                self.err_lbl.show()
+            else:
+                self.err_lbl.hide()
+            return
+        self.err_lbl.hide()
+        self.ok_btn.setEnabled(True)
+        self.preview_lbl.setText(str(self._base_dir / name))
+        self.adjustSize()
+
+    def _create(self):
+        name = self._clean_name()
+        if not name:
+            return
+        target = self._base_dir / name
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.err_lbl.setText(f"No se pudo crear la carpeta: {exc}")
+            self.err_lbl.show()
+            return
+        set_save_dir(target)
+        self.created_path = target
+        self.accept()
+
+
+def create_new_folder(parent=None) -> Path | None:
+    dlg = NewFolderDialog(parent)
+    return dlg.created_path if dlg.exec() == QDialog.DialogCode.Accepted else None
+
+
+class TutorialDialog(QDialog):
+    """Configuración inicial y guía rápida de FizzShot (2 pasos claros)."""
+    capture_requested = pyqtSignal()
+
+    def __init__(self, app_ctrl, parent=None):
+        super().__init__(parent)
+        self._app = app_ctrl
+        self._want_capture = False
+        self.setWindowTitle(f"Bienvenido a {APP_NAME}")
+        self.setWindowIcon(make_icon())
+        self.setStyleSheet(DIALOG_QSS)
+        self.setFixedWidth(630)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 18)
+        root.setSpacing(14)
+
+        # ---- cabecera
+        hdr = QHBoxLayout()
+        hdr.setSpacing(14)
+        ico = QLabel()
+        ico.setPixmap(draw_icon(44))
+        hdr.addWidget(ico)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(2)
+        t1 = QLabel(f"Bienvenido a {APP_NAME}")
+        t1.setObjectName("title")
+        t2 = QLabel("Configura tu carpeta y tu tecla de captura en 10 segundos (puedes cambiarlas luego).")
+        t2.setObjectName("subtitle")
+        t2.setWordWrap(True)
+        tcol.addWidget(t1)
+        tcol.addWidget(t2)
+        hdr.addLayout(tcol, 1)
+        root.addLayout(hdr)
+
+        # ---- indicador de pasos clickeable
+        pills_row = QHBoxLayout()
+        pills_row.setSpacing(8)
+        self._pill_group = QButtonGroup(self)
+        self._pill_group.setExclusive(True)
+        self._pills: list[QPushButton] = []
+        for idx, text in enumerate(("1. Carpeta y tecla", "2. Herramientas Pro")):
+            b = QPushButton(text)
+            b.setObjectName("steppill")
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _, i=idx: self._go(i))
+            self._pill_group.addButton(b)
+            self._pills.append(b)
+            pills_row.addWidget(b)
+        pills_row.addStretch()
+        root.addLayout(pills_row)
+
+        # ---- páginas
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_page_setup())
+        self.stack.addWidget(self._build_page_tools())
+        root.addWidget(self.stack, 1)
+
+        div = QFrame()
+        div.setObjectName("divider")
+        root.addWidget(div)
+
+        # ---- pie de botones
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.left_btn = QPushButton("Omitir")
+        self.left_btn.setObjectName("ghost")
+        self.left_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.left_btn.clicked.connect(self._on_left)
+        foot.addWidget(self.left_btn)
+        foot.addStretch()
+
+        self.tray_btn = QPushButton("Ir a la bandeja")
+        self.tray_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tray_btn.clicked.connect(self.accept)
+        foot.addWidget(self.tray_btn)
+
+        self.next_btn = QPushButton("Siguiente →")
+        self.next_btn.setObjectName("primary")
+        self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_btn.clicked.connect(self._on_next)
+        foot.addWidget(self.next_btn)
+        root.addLayout(foot)
+
+        self._refresh_dynamic()
+        self._go(0)
+        _center_on_cursor_screen(self)
+
+    def _build_page_setup(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(12)
+
+        # ---- Bloque 1: Carpeta de capturas (elegir o crear)
+        fcard = QFrame()
+        fcard.setObjectName("card")
+        fl = QVBoxLayout(fcard)
+        fl.setContentsMargins(16, 13, 16, 13)
+        fl.setSpacing(8)
+
+        ft = QLabel("Carpeta donde se guardan tus capturas")
+        ft.setObjectName("section")
+        fd = QLabel(
+            f"Elige una carpeta existente o crea una nueva para tus PNG sin pérdida (Ctrl+S). "
+            "Luego puedes cambiarla desde la bandeja o desde la barra de captura.")
+        fd.setObjectName("muted")
+        fd.setWordWrap(True)
+        fl.addWidget(ft)
+        fl.addWidget(fd)
+
+        self.folder_lbl = QLabel()
+        self.folder_lbl.setObjectName("pathbox")
+        self.folder_lbl.setWordWrap(True)
+        fl.addWidget(self.folder_lbl)
+
+        fbrow = QHBoxLayout()
+        fbrow.setSpacing(8)
+        btn_pick = QPushButton("Elegir carpeta…")
+        btn_pick.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pick.clicked.connect(self._change_folder)
+        btn_create = QPushButton("Crear carpeta nueva…")
+        btn_create.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_create.clicked.connect(self._create_folder)
+        btn_open = QPushButton("Abrir")
+        btn_open.setObjectName("ghost")
+        btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_open.clicked.connect(self._open_folder)
+        fbrow.addWidget(btn_pick)
+        fbrow.addWidget(btn_create)
+        fbrow.addWidget(btn_open)
+        fbrow.addStretch()
+        fl.addLayout(fbrow)
+        lay.addWidget(fcard)
+
+        # ---- Bloque 2: Tecla de captura (reemplazar Impr Pant o elegir la que prefieran)
+        hk_card = QFrame()
+        hk_card.setObjectName("accentcard")
+        hl = QVBoxLayout(hk_card)
+        hl.setContentsMargins(16, 13, 16, 13)
+        hl.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        lbl = QLabel("Tecla de captura:")
+        lbl.setObjectName("section")
+        self.hk_badge = QLabel()
+        self.hk_badge.setObjectName("badge")
+        top.addWidget(lbl)
+        top.addWidget(self.hk_badge)
+        top.addStretch()
+        change_hk = QPushButton("Cambiar tecla…")
+        change_hk.setCursor(Qt.CursorShape.PointingHandCursor)
+        change_hk.clicked.connect(self._change_hotkey)
+        top.addWidget(change_hk)
+        hl.addLayout(top)
+
+        self.hk_sub = QLabel()
+        self.hk_sub.setObjectName("muted")
+        self.hk_sub.setWordWrap(True)
+        hl.addWidget(self.hk_sub)
+
+        wrow = QHBoxLayout()
+        wrow.setSpacing(8)
+        self.win_prtsc_btn = QPushButton("Reemplazar Impr Pant de Windows →")
+        self.win_prtsc_btn.setObjectName("chip")
+        self.win_prtsc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.win_prtsc_btn.setToolTip(
+            "Abre los ajustes de teclado de Windows para desactivar Recortes en Impr Pant")
+        self.win_prtsc_btn.clicked.connect(open_windows_prtsc_settings)
+        wrow.addWidget(self.win_prtsc_btn)
+        wrow.addStretch()
+        hl.addLayout(wrow)
+        lay.addWidget(hk_card)
+        lay.addStretch()
+        return page
+
+    def _build_page_tools(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 2, 0, 2)
+        outer.setSpacing(10)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(10)
+
+        items = [
+            ("arrow", "Anotaciones rápidas",
+             "Arrastra un área y anota con Flecha (A), Texto (T), Pasos (N), "
+             "Resaltador (H) o Pixelar datos privados (M). Colores con 1–9 y grosor con +/-."),
+            ("pin", "Fijar en pantalla (F)",
+             "Deja cualquier recorte flotando encima estilo Canva. Redimensiónalo "
+             "desde las esquinas, usa el menú (⋯) o pulsa X / Esc para quitarlo."),
+            ("ocr", "Extraer texto OCR (O)",
+             "Reconoce y copia el texto de cualquier imagen al portapapeles usando el "
+             "motor nativo de Windows, 100% offline y privado."),
+            ("copy", "Copiar, guardar y marco",
+             "Enter o Ctrl+C copia sin pérdida · Ctrl+S guarda directo en PNG · "
+             "Ctrl+Shift+C guarda y copia · B cambia el color del marco (Shift+B sin borde)."),
+        ]
+        for idx, (icon_key, title, desc) in enumerate(items):
+            card = QFrame()
+            card.setObjectName("card")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 12, 14, 12)
+            cl.setSpacing(6)
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            ic = QLabel()
+            ic.setPixmap(tool_icon(icon_key, "#00C2E0").pixmap(20, 20))
+            t = QLabel(title)
+            t.setObjectName("section")
+            row.addWidget(ic)
+            row.addWidget(t)
+            row.addStretch()
+            cl.addLayout(row)
+            dl = QLabel(desc)
+            dl.setObjectName("muted")
+            dl.setWordWrap(True)
+            cl.addWidget(dl)
+            cl.addStretch()
+            grid.addWidget(card, idx // 2, idx % 2)
+        outer.addLayout(grid)
+
+        tip = QFrame()
+        tip.setObjectName("accentcard")
+        tl = QVBoxLayout(tip)
+        tl.setContentsMargins(14, 10, 14, 10)
+        tip_lbl = QLabel(
+            f"{APP_NAME} vive en la bandeja del sistema (junto al reloj). Haz clic derecho "
+            "en su icono cuando quieras cambiar la tecla, cambiar la carpeta o reabrir esta guía.")
+        tip_lbl.setObjectName("muted")
+        tip_lbl.setWordWrap(True)
+        tl.addWidget(tip_lbl)
+        outer.addWidget(tip)
+        return page
+
+    def _refresh_dynamic(self):
+        mods, vk, label = get_capture_hotkey()
+        self.hk_badge.setText(label)
+        if mods == 0 and vk == VK_SNAPSHOT:
+            if is_windows_snipping_prtsc_enabled():
+                self.hk_sub.setText(
+                    "Windows tiene Recortes activado en Impr Pant. Desactívalo con el botón de "
+                    f"abajo para que {APP_NAME} lo reemplace, o cambia la tecla arriba "
+                    f"(respaldo: {BACKUP_HOTKEY[2]}).")
+            else:
+                self.hk_sub.setText(
+                    f"{APP_NAME} usa Impr Pant para reemplazar la captura de Windows "
+                    f"(respaldo: {BACKUP_HOTKEY[2]}). Si Windows abre Recortes, desactívalo abajo "
+                    "o elige otra tecla.")
+        else:
+            self.hk_sub.setText(
+                f"Tu tecla elegida reemplaza la captura rápida por {label} "
+                f"(respaldo: {BACKUP_HOTKEY[2]}). Puedes cambiarla de nuevo cuando quieras.")
+        self.folder_lbl.setText(str(ensure_save_dir()))
+
+    def _go(self, idx: int):
+        idx = max(0, min(self.stack.count() - 1, idx))
+        self.stack.setCurrentIndex(idx)
+        self._pills[idx].setChecked(True)
+        is_last = idx == self.stack.count() - 1
+        self.left_btn.setText("Omitir" if idx == 0 else "← Anterior")
+        self.tray_btn.setVisible(is_last)
+        self.next_btn.setText("¡Probar captura ahora!" if is_last else "Siguiente →")
+
+    def _on_left(self):
+        idx = self.stack.currentIndex()
+        if idx == 0:
+            self.reject()
+        else:
+            self._go(idx - 1)
+
+    def _on_next(self):
+        idx = self.stack.currentIndex()
+        if idx < self.stack.count() - 1:
+            self._go(idx + 1)
+        else:
+            self._want_capture = True
+            self.accept()
+
+    def _change_hotkey(self):
+        if self._app is not None:
+            self._app.open_hotkey_dialog(parent=self)
+        else:
+            dlg = HotkeyDialog(None, parent=self)
+            dlg.exec()
+        self._refresh_dynamic()
+
+    def _change_folder(self):
+        d = pick_folder(self)
+        if d:
+            self._refresh_dynamic()
+            if self._app is not None:
+                self._app._refresh_menu()
+
+    def _create_folder(self):
+        d = create_new_folder(self)
+        if d:
+            self._refresh_dynamic()
+            if self._app is not None:
+                self._app._refresh_menu()
+
+    def _open_folder(self):
+        d = ensure_save_dir()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
+
+    def done(self, result: int):
+        s = cfg()
+        s.setValue("tutorial_seen", True)
+        s.setValue("welcomed", True)
+        s.sync()
+        super().done(result)
+        if self._want_capture:
+            self.capture_requested.emit()
+
+
 # ============================================================ aplicación
 class App(QObject):
     hotkey = pyqtSignal()
     ocr_done = pyqtSignal(str)
 
-    def __init__(self):
+    def __init__(self, is_startup: bool = False):
         super().__init__()
         self.overlay = None
         self.pins: list[PinnedWindow] = []
         self._last_path: str | None = None   # última captura guardada (para abrir al clic)
+        self._hotkeys_paused = False
+        self._tutorial_dlg: TutorialDialog | None = None
+        self._hotkey_dlg: HotkeyDialog | None = None
         self.ocr_done.connect(self._on_ocr_done)
+
+        # Crea automáticamente la carpeta de capturas (Imágenes\FizzShot) si no existe
+        ensure_save_dir()
+
         self.tray = QSystemTrayIcon(make_icon())
         menu = QMenu()
         self.a_dir = QAction("", menu)
         self.a_dir.setEnabled(False)
-        a1 = QAction("Capturar (Impr Pant)", menu)
-        a1.triggered.connect(self.capture)
+        self.a_cap = QAction("", menu)
+        self.a_cap.triggered.connect(self.capture)
         a2 = QAction("Abrir carpeta de capturas", menu)
         a2.triggered.connect(self.open_folder)
         a3 = QAction("Cambiar carpeta de capturas…", menu)
         a3.triggered.connect(self.change_folder)
+        a3_new = QAction("Crear nueva carpeta de capturas…", menu)
+        a3_new.triggered.connect(self.create_folder)
+        self.a_hk = QAction("", menu)
+        self.a_hk.triggered.connect(lambda: self.open_hotkey_dialog(None))
+        a_tut = QAction("Tutorial / Configuración inicial…", menu)
+        a_tut.triggered.connect(self.show_tutorial)
         a4 = QAction("Salir", menu)
         a4.triggered.connect(QApplication.quit)
-        menu.addAction(a1)
+        menu.addAction(self.a_cap)
         menu.addSeparator()
         menu.addAction(self.a_dir)
         menu.addAction(a2)
         menu.addAction(a3)
+        menu.addAction(a3_new)
+        menu.addSeparator()
+        menu.addAction(self.a_hk)
+        menu.addAction(a_tut)
         menu.addSeparator()
         menu.addAction(a4)
         menu.aboutToShow.connect(self._refresh_menu)
@@ -2279,11 +3244,54 @@ class App(QObject):
         self._health_timer.start(30000)
 
         s = cfg()
-        if not s.value("welcomed", False, type=bool):
+        if is_startup and not s.value("welcomed", False, type=bool):
             s.setValue("welcomed", True)
+            _, _, hk_label = get_capture_hotkey()
             self.tray.showMessage(
-                "ClearShot listo",
-                f"Pulsa Impr Pant para capturar.\nSe guarda en: {get_save_dir()}")
+                f"{APP_NAME} listo",
+                f"Pulsa {hk_label} para capturar.\nSe guarda en: {get_save_dir()}")
+
+    def needs_tutorial(self) -> bool:
+        return not cfg().value("tutorial_seen", False, type=bool)
+
+    def show_tutorial(self):
+        if self._tutorial_dlg is not None:
+            self._tutorial_dlg.show()
+            force_foreground_window(self._tutorial_dlg)
+            return
+        dlg = TutorialDialog(self)
+        dlg.capture_requested.connect(lambda: QTimer.singleShot(280, self.capture))
+        dlg.finished.connect(self._on_tutorial_closed)
+        self._tutorial_dlg = dlg
+        dlg.show()
+        force_foreground_window(dlg)
+
+    def _on_tutorial_closed(self):
+        if self._tutorial_dlg is not None:
+            self._tutorial_dlg.deleteLater()
+            self._tutorial_dlg = None
+        self._refresh_menu()
+
+    def open_hotkey_dialog(self, parent=None):
+        if self._hotkey_dlg is not None:
+            self._hotkey_dlg.show()
+            force_foreground_window(self._hotkey_dlg)
+            return
+        dlg = HotkeyDialog(self, parent=parent)
+        self._hotkey_dlg = dlg
+        dlg.hotkey_changed.connect(self._on_hotkey_changed)
+        try:
+            dlg.exec()
+        finally:
+            self._hotkey_dlg = None
+            dlg.deleteLater()
+            self._refresh_menu()
+
+    def _on_hotkey_changed(self, label: str):
+        self._refresh_menu()
+        self.tray.showMessage(
+            f"{APP_NAME} — Tecla actualizada",
+            f"Ahora puedes capturar con {label} (respaldo: {BACKUP_HOTKEY[2]}).")
 
     def _prewarm_caches(self):
         """Pre-renderiza iconos vectoriales y fuentes en segundo plano tras iniciar."""
@@ -2301,26 +3309,80 @@ class App(QObject):
             _fm(sz, False)
             _fm(sz, True)
 
+    def pause_capture_hotkeys(self):
+        """Desregistra temporalmente los atajos de captura (ej. mientras el usuario elige una tecla)."""
+        self._hotkeys_paused = True
+        if self._hk is not None:
+            for hid in (1, 11, 12, 2):
+                self._hk.unregister(hid)
+
+    def apply_capture_hotkeys(self) -> tuple[bool, bool]:
+        """Registra el atajo principal configurado y el respaldo Ctrl+Alt+S."""
+        self._hotkeys_paused = False
+        if self._hk is None:
+            return True, True
+        for hid in (1, 11, 12, 2):
+            self._hk.unregister(hid)
+        mods, vk, _ = get_capture_hotkey()
+        ok_main = self._hk.register(1, mods, vk)
+        if mods == 0 and vk == VK_SNAPSHOT:
+            self._hk.register(11, WinHotkeys.MOD_CONTROL, VK_SNAPSHOT)
+            self._hk.register(12, WinHotkeys.MOD_SHIFT, VK_SNAPSHOT)
+        bk_mods, bk_vk, _ = BACKUP_HOTKEY
+        if mods == bk_mods and vk == bk_vk:
+            ok_alt = ok_main
+        else:
+            ok_alt = self._hk.register(2, bk_mods, bk_vk)
+        if not ok_main and mods == 0 and vk == VK_SNAPSHOT:
+            self._hk.install_prtsc_hook_fallback()
+        return ok_main, ok_alt
+
+    def test_and_set_hotkey(self, mods: int, vk: int, label: str) -> tuple[bool, str]:
+        """Prueba en tiempo real si Windows permite registrar el atajo antes de guardarlo."""
+        if sys.platform != "win32" or self._hk is None:
+            set_capture_hotkey(mods, vk, label)
+            self._refresh_menu()
+            return True, "Atajo actualizado."
+        self.pause_capture_hotkeys()
+        if not self._hk.register(1, mods, vk):
+            # Otro programa ya reservó esa combinación: restaurar el atajo previo
+            self.apply_capture_hotkeys()
+            return (False,
+                    f"'{label}' está en uso por otra aplicación o Windows. "
+                    "Prueba con otra tecla (por ejemplo F9, Alt+Q o Ctrl+Shift+A).")
+        self._hk.unregister(1)
+        set_capture_hotkey(mods, vk, label)
+        self.apply_capture_hotkeys()
+        self._refresh_menu()
+        return True, "Atajo guardado correctamente."
+
     def _ensure_tray_and_hotkeys(self):
         """Reintenta mostrar el icono de bandeja y registrar atajos si Windows aún
         estaba terminando de cargar el escritorio o al volver de suspensión."""
         if not self.tray.isVisible():
             self.tray.show()
-        if self._hk is not None:
-            ok_prt = self._hk.register(1, 0, 0x2C)
-            self._hk.register(11, WinHotkeys.MOD_CONTROL, 0x2C)
-            self._hk.register(12, WinHotkeys.MOD_SHIFT, 0x2C)
-            self._hk.register(2, WinHotkeys.MOD_CONTROL | WinHotkeys.MOD_ALT, ord("S"))
-            if not ok_prt:
+        if self._hk is not None and not self._hotkeys_paused:
+            mods, vk, _ = get_capture_hotkey()
+            ok_main = self._hk.register(1, mods, vk)
+            if mods == 0 and vk == VK_SNAPSHOT:
+                self._hk.register(11, WinHotkeys.MOD_CONTROL, VK_SNAPSHOT)
+                self._hk.register(12, WinHotkeys.MOD_SHIFT, VK_SNAPSHOT)
+            bk_mods, bk_vk, _ = BACKUP_HOTKEY
+            if not (mods == bk_mods and vk == bk_vk):
+                self._hk.register(2, bk_mods, bk_vk)
+            if not ok_main and mods == 0 and vk == VK_SNAPSHOT:
                 self._hk.install_prtsc_hook_fallback()
 
     def _refresh_menu(self):
         d = get_save_dir()
+        _, _, hk_label = get_capture_hotkey()
         text = str(d)
         if len(text) > 48:
             text = "…" + text[-47:]
+        self.a_cap.setText(f"Capturar  ({hk_label})")
         self.a_dir.setText(f"Carpeta: {text}")
-        self.tray.setToolTip(f"ClearShot\nGuardando en: {d}")
+        self.a_hk.setText(f"Cambiar tecla de captura ({hk_label})…")
+        self.tray.setToolTip(f"{APP_NAME} ({hk_label})\nGuardando en: {d}")
 
     def _start_hotkeys(self):
         emit = self.hotkey.emit
@@ -2328,14 +3390,8 @@ class App(QObject):
             self._hk = WinHotkeys(emit, on_resume=self._ensure_tray_and_hotkeys)
             QApplication.instance().installNativeEventFilter(self._hk)
             QApplication.instance().aboutToQuit.connect(self._hk.unregister_all)
-            ok_prt = self._hk.register(1, 0, 0x2C)                     # Impr Pant
-            self._hk.register(11, WinHotkeys.MOD_CONTROL, 0x2C)        # Ctrl+Impr Pant
-            self._hk.register(12, WinHotkeys.MOD_SHIFT, 0x2C)          # Shift+Impr Pant
-            ok_alt = self._hk.register(2, WinHotkeys.MOD_CONTROL | WinHotkeys.MOD_ALT,
-                                       ord("S"))                       # Ctrl+Alt+S
-            if not ok_prt:
-                self._hk.install_prtsc_hook_fallback()
-            if not ok_prt or not ok_alt:
+            ok_main, ok_alt = self.apply_capture_hotkeys()
+            if not ok_main or not ok_alt:
                 QTimer.singleShot(3000, self._check_hotkeys_after_boot)
             return
 
@@ -2343,7 +3399,7 @@ class App(QObject):
         try:
             from pynput import keyboard
         except ImportError:
-            self.tray.showMessage("ClearShot", "Instala pynput para usar atajos globales.")
+            self.tray.showMessage(APP_NAME, "Instala pynput para usar atajos globales.")
             return
         try:
             self.listener = keyboard.GlobalHotKeys(
@@ -2353,18 +3409,27 @@ class App(QObject):
             pass
 
     def _check_hotkeys_after_boot(self):
-        if self._hk is None:
+        if self._hk is None or self._hotkeys_paused:
             return
-        ok_prt = self._hk.register(1, 0, 0x2C)
-        self._hk.register(11, WinHotkeys.MOD_CONTROL, 0x2C)
-        self._hk.register(12, WinHotkeys.MOD_SHIFT, 0x2C)
-        ok_alt = self._hk.register(2, WinHotkeys.MOD_CONTROL | WinHotkeys.MOD_ALT, ord("S"))
-        if not ok_prt:
-            ok_prt = self._hk.install_prtsc_hook_fallback()
-        if not ok_prt and not ok_alt:
+        mods, vk, label = get_capture_hotkey()
+        ok_main = self._hk.register(1, mods, vk)
+        if mods == 0 and vk == VK_SNAPSHOT:
+            self._hk.register(11, WinHotkeys.MOD_CONTROL, VK_SNAPSHOT)
+            self._hk.register(12, WinHotkeys.MOD_SHIFT, VK_SNAPSHOT)
+        bk_mods, bk_vk, bk_label = BACKUP_HOTKEY
+        ok_alt = ok_main if (mods == bk_mods and vk == bk_vk) else self._hk.register(2, bk_mods, bk_vk)
+        if not ok_main and mods == 0 and vk == VK_SNAPSHOT:
+            ok_main = self._hk.install_prtsc_hook_fallback()
+        if not ok_main and not ok_alt:
             self.tray.showMessage(
-                "ClearShot", "No se pudieron registrar los atajos globales "
-                "(otro programa los está usando). Captura desde el icono de la bandeja.")
+                APP_NAME,
+                f"Otro programa está usando {label}. Puedes cambiar tu tecla "
+                "desde el clic derecho en el icono de la bandeja.")
+        elif not ok_main:
+            self.tray.showMessage(
+                APP_NAME,
+                f"No se pudo reservar {label} (otra app lo usa). Usa {bk_label} o "
+                "cambia la tecla desde el icono de la bandeja.")
 
     def _register_esc_hotkeys(self):
         if self._hk is not None:
@@ -2404,7 +3469,7 @@ class App(QObject):
         pm = screen.grabWindow(0)  # resolución física completa
         self.overlay = Overlay(pm, screen)
         self.overlay.closed.connect(self._overlay_closed)
-        self.overlay.message.connect(lambda m: self.tray.showMessage("ClearShot", m))
+        self.overlay.message.connect(lambda m: self.tray.showMessage(APP_NAME, m))
         self.overlay.saved.connect(self._on_saved)
         self.overlay.pinned.connect(self._on_pinned)
         self.overlay.ocr_requested.connect(self._start_ocr)
@@ -2423,7 +3488,7 @@ class App(QObject):
         pin = PinnedWindow(img, gpos, dpr, border_color)
         pin.closed.connect(lambda w: self.pins.remove(w) if w in self.pins else None)
         pin.saved.connect(self._on_saved)
-        pin.message.connect(lambda m: self.tray.showMessage("ClearShot", m))
+        pin.message.connect(lambda m: self.tray.showMessage(APP_NAME, m))
         pin.ocr_requested.connect(self._start_ocr)
         self.pins.append(pin)
         pin.show()
@@ -2439,9 +3504,9 @@ class App(QObject):
         if txt:
             QApplication.clipboard().setText(txt)
             preview = txt if len(txt) <= 120 else txt[:117] + "…"
-            self.tray.showMessage("ClearShot — Texto copiado (OCR)", preview)
+            self.tray.showMessage(f"{APP_NAME} — Texto copiado (OCR)", preview)
         else:
-            self.tray.showMessage("ClearShot — OCR",
+            self.tray.showMessage(f"{APP_NAME} — OCR",
                                   "No se detectó texto reconocible en el área seleccionada.")
 
     def _on_saved(self, path: str):
@@ -2449,7 +3514,7 @@ class App(QObject):
         self._last_path = path
         name = Path(path).name
         self.tray.showMessage(
-            "ClearShot — Guardada",
+            f"{APP_NAME} — Guardada",
             f"{name}\nClic para abrir",
             QSystemTrayIcon.MessageIcon.Information,
             4000)
@@ -2460,15 +3525,20 @@ class App(QObject):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_path))
 
     def open_folder(self):
-        d = get_save_dir()
-        d.mkdir(parents=True, exist_ok=True)
+        d = ensure_save_dir()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
 
     def change_folder(self):
         d = pick_folder(None)
         if d:
             self._refresh_menu()
-            self.tray.showMessage("ClearShot", f"Las capturas se guardarán en:\n{d}")
+            self.tray.showMessage(APP_NAME, f"Las capturas se guardarán en:\n{d}")
+
+    def create_folder(self):
+        d = create_new_folder(None)
+        if d:
+            self._refresh_menu()
+            self.tray.showMessage(APP_NAME, f"Carpeta creada y activada:\n{d}")
 
 
 def main():
@@ -2493,12 +3563,13 @@ def main():
         draw_icon(256).save(out)
         return
     # Evita abrir dos copias a la vez: en Windows usamos un Mutex del kernel en RAM
-    # y un Event para que al abrir ClearShot desde el menú Inicio / Aplicaciones
+    # y un Event para que al abrir FizzShot desde el menú Inicio / Aplicaciones
     # se dispare inmediatamente una captura de pantalla.
     _win_mutex = None
     _cap_event = None
     lock = None
     is_startup = "--startup" in sys.argv
+    force_tutorial = "--tutorial" in sys.argv
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -2532,14 +3603,17 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(make_icon())
     app.aboutToQuit.connect(lambda: cfg().sync())
-    clearshot = App()  # noqa: F841 (mantener referencia)
+    clearshot = App(is_startup=is_startup)  # noqa: F841 (mantener referencia)
     if sys.platform == "win32" and _cap_event:
         def _watch_capture_event():
             while ctypes.windll.kernel32.WaitForSingleObject(_cap_event, 0xFFFFFFFF) == 0:
                 clearshot.hotkey.emit()
         threading.Thread(target=_watch_capture_event, daemon=True).start()
-    if not is_startup:
-        # Si el usuario abrió ClearShot manualmente desde Aplicaciones / Menú Inicio,
+    if force_tutorial or (not is_startup and clearshot.needs_tutorial()):
+        # Primera vez: mostrar tutorial interactivo con atajo y carpeta de guardado
+        QTimer.singleShot(150, clearshot.show_tutorial)
+    elif not is_startup:
+        # Siguientes veces al abrir FizzShot desde Aplicaciones / Menú Inicio:
         # abrir captura de inmediato además de dejarlo en la bandeja.
         QTimer.singleShot(150, clearshot.capture)
     sys.exit(app.exec())

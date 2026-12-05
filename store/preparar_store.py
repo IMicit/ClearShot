@@ -77,7 +77,7 @@ def _draw_mock_desktop(p: QPainter, w: int, h: int):
     p.setFont(f_title)
     p.setPen(QColor("#cccccc"))
     p.drawText(QRectF(305, 150, 500, 42), Qt.AlignmentFlag.AlignVCenter,
-               "ClearShot Pro — Captura de pantalla para Windows 11 / 10")
+               "FizzShot — Captura de pantalla para Windows 11 / 10")
 
     # Botones nativos de Windows a la derecha: [ — ] [ □ ] [ ✕ ]
     btn_w = 46
@@ -271,8 +271,8 @@ def generate_promotional_screenshots():
 def write_appx_manifest(identity_name: str = "CristbalMuoz.ClearShotPro",
                         publisher_id: str = "CN=C6827F92-4142-476D-B093-94A5E19E14FA",
                         publisher_display: str = "Cristóbal Muñoz",
-                        display_name: str = "ClearShot Pro",
-                        version: str = "1.2.0.0"):
+                        display_name: str = "FizzShot",
+                        version: str = "1.3.0.0"):
     manifest = f"""<?xml version="1.0" encoding="utf-8"?>
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -358,7 +358,7 @@ def ensure_makeappx() -> Path:
 
 
 def build_msix(identity_name: str, publisher_id: str, publisher_display: str,
-               display_name: str = "ClearShot Pro", version: str = "1.2.0.0") -> Path:
+               display_name: str = "FizzShot", version: str = "1.3.0.0") -> Path:
     """Empaqueta dist/ClearShot + AppxManifest.xml + assets en store/ClearShot.msix."""
     dist_dir = ROOT / "dist" / "ClearShot"
     if not (dist_dir / "ClearShot.exe").exists():
@@ -389,7 +389,8 @@ def main():
     identity_name = "CristbalMuoz.ClearShotPro"
     publisher_id = "CN=C6827F92-4142-476D-B093-94A5E19E14FA"
     publisher_display = "Cristóbal Muñoz"
-    display_name = "ClearShot Pro"
+    display_name = "FizzShot"
+    version = "1.3.0.0"
     id_file = STORE_DIR / "partner_identity.json"
     if id_file.exists():
         cfg_data = json.loads(id_file.read_text(encoding="utf-8"))
@@ -397,14 +398,15 @@ def main():
         publisher_id = cfg_data.get("publisher_id", publisher_id)
         publisher_display = cfg_data.get("publisher_display", publisher_display)
         display_name = cfg_data.get("display_name", display_name)
+        version = cfg_data.get("version", version)
 
-    write_appx_manifest(identity_name, publisher_id, publisher_display, display_name)
+    write_appx_manifest(identity_name, publisher_id, publisher_display, display_name, version)
     print("OK: Iconos de Microsoft Store generados en:", ASSETS_DIR)
     print("OK: 3 capturas promocionales Full HD (1920x1080) generadas en:", SHOTS_DIR)
     print("OK: AppxManifest.xml generado en:", STORE_DIR / "AppxManifest.xml")
 
     if "--pack" in sys.argv:
-        msix = build_msix(identity_name, publisher_id, publisher_display, display_name)
+        msix = build_msix(identity_name, publisher_id, publisher_display, display_name, version)
         print("OK: Paquete Microsoft Store generado en:", msix)
 
 
