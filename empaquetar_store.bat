@@ -34,15 +34,15 @@ if not "%IN_DISP%"=="" set "PUB_DISP=%IN_DISP%"
 %PY% -c "import json,pathlib,sys; p=pathlib.Path('store/partner_identity.json'); p.parent.mkdir(exist_ok=True); p.write_text(json.dumps({'identity_name':sys.argv[1],'publisher_id':sys.argv[2],'publisher_display':sys.argv[3]},indent=2),encoding='utf-8')" "%ID_NAME%" "%PUB_ID%" "%PUB_DISP%"
 
 echo.
-echo [1/3] Verificando PySide6-Essentials (LGPLv3 comercial) y PyInstaller...
-%PY% -m pip install PySide6-Essentials pyinstaller
+echo [1/3] Verificando PySide6-Essentials (LGPLv3 comercial), RapidOCR ONNX y PyInstaller...
+%PY% -m pip install PySide6-Essentials rapidocr onnxruntime pyinstaller
 if errorlevel 1 goto error
 
 echo.
-echo [2/3] Compilando ClearShot.exe comercial (100%% LGPLv3, sin PyQt6)...
+echo [2/3] Compilando ClearShot.exe comercial (100%% LGPLv3 + PerMonitorV2 + RapidOCR offline)...
 if exist icon.ico del /q icon.ico
 %PY% clearshot.py --make-icon icon.ico
-%PY% -m PyInstaller --noconsole --onedir --clean --noconfirm --name ClearShot --exclude-module PyQt6 --exclude-module pynput --icon icon.ico clearshot.py
+%PY% -m PyInstaller --noconsole --onedir --clean --noconfirm --name ClearShot --manifest store\clearshot.exe.manifest --collect-data rapidocr --hidden-import rapidocr --hidden-import onnxruntime --exclude-module PyQt6 --exclude-module pynput --exclude-module torch --exclude-module paddle --exclude-module openvino --exclude-module matplotlib --exclude-module scipy --exclude-module tkinter --exclude-module numba --exclude-module llvmlite --exclude-module pandas --exclude-module lxml --exclude-module sympy --exclude-module IPython --exclude-module pytest --exclude-module tzdata --icon icon.ico clearshot.py
 if errorlevel 1 goto error
 
 echo.

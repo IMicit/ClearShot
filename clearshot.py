@@ -24,9 +24,10 @@ from pathlib import Path
 
 # Soporta PySide6 (LGPLv3: uso comercial libre en Microsoft Store) y PyQt6
 try:
-    from PySide6.QtCore import (QAbstractNativeEventFilter, QDir, QEvent, QLockFile,
-                                QObject, QPoint, QPointF, QRect, QRectF, QSettings,
-                                QSize, QStandardPaths, Qt, QTimer, QUrl,
+    from PySide6.QtCore import (QAbstractNativeEventFilter, QBuffer, QDir, QEvent,
+                                QIODevice, QLockFile, QMimeData, QObject, QPoint,
+                                QPointF, QRect, QRectF, QSettings, QSize,
+                                QStandardPaths, Qt, QTimer, QUrl,
                                 Signal as pyqtSignal)
     from PySide6.QtGui import (QAction, QColor, QConicalGradient, QCursor,
                                QDesktopServices, QFont, QFontMetrics, QGuiApplication,
@@ -35,12 +36,14 @@ try:
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup,
                                    QColorDialog, QDialog, QFileDialog, QFrame,
                                    QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                                   QMenu, QPushButton, QSlider, QStackedWidget,
-                                   QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
+                                   QMenu, QPlainTextEdit, QPushButton, QSlider,
+                                   QStackedWidget, QSystemTrayIcon, QToolButton,
+                                   QVBoxLayout, QWidget)
 except ImportError:
-    from PyQt6.QtCore import (QAbstractNativeEventFilter, QDir, QEvent, QLockFile,
-                              QObject, QPoint, QPointF, QRect, QRectF, QSettings,
-                              QSize, QStandardPaths, Qt, QTimer, QUrl, pyqtSignal)
+    from PyQt6.QtCore import (QAbstractNativeEventFilter, QBuffer, QDir, QEvent,
+                              QIODevice, QLockFile, QMimeData, QObject, QPoint,
+                              QPointF, QRect, QRectF, QSettings, QSize,
+                              QStandardPaths, Qt, QTimer, QUrl, pyqtSignal)
     from PyQt6.QtGui import (QAction, QColor, QConicalGradient, QCursor,
                              QDesktopServices, QFont, QFontMetrics, QGuiApplication,
                              QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
@@ -48,8 +51,9 @@ except ImportError:
     from PyQt6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup,
                                  QColorDialog, QDialog, QFileDialog, QFrame,
                                  QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                                 QMenu, QPushButton, QSlider, QStackedWidget,
-                                 QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
+                                 QMenu, QPlainTextEdit, QPushButton, QSlider,
+                                 QStackedWidget, QSystemTrayIcon, QToolButton,
+                                 QVBoxLayout, QWidget)
 
 APP_NAME = "FizzShot"
 ACCENT = "#7C4DFF"
@@ -108,6 +112,8 @@ QToolButton#save {{ background:#16a34a; color:white; padding:4px 12px; font-weig
 QToolButton#save:hover {{ background:#22c55e; }}
 QToolButton#close {{ background:#dc2626; color:white; border:1px solid #ef4444; padding:4px 12px; font-weight:600; }}
 QToolButton#close:hover {{ background:#ef4444; color:white; border:1px solid #f87171; }}
+QToolButton#topcfg {{ background:#262a38; color:#e8e8ee; border:1px solid #3c4257; padding:4px 10px; font-weight:600; }}
+QToolButton#topcfg:hover {{ background:#343a4d; border-color:{ACCENT}; color:white; }}
 QLabel {{ color:#9aa0b0; font-size:11px; background:transparent; }}
 QLabel#tophint {{ color:#e8e8ee; font-size:13px; font-weight:500; padding:0px 6px; }}
 QFrame#sep {{ background:#343845; border:none; }}
@@ -453,6 +459,15 @@ def tool_icon(key: str, color: str = "#e8e8ee") -> QIcon:
     elif key == "folder":
         p.drawPolygon(QPolygonF([QPointF(3, 6), QPointF(8, 6), QPointF(10, 8),
                                  QPointF(19, 8), QPointF(19, 17), QPointF(3, 17)]))
+    elif key == "settings":
+        # Engranaje vectorial nítido (Ajustes / Tecla)
+        cx, cy = 11.0, 11.0
+        p.drawEllipse(QPointF(cx, cy), 3.0, 3.0)
+        p.drawEllipse(QPointF(cx, cy), 6.2, 6.2)
+        for deg in range(0, 360, 45):
+            rad = math.radians(deg)
+            p.drawLine(QPointF(cx + math.cos(rad) * 6.2, cy + math.sin(rad) * 6.2),
+                       QPointF(cx + math.cos(rad) * 8.4, cy + math.sin(rad) * 8.4))
     elif key == "close":
         p.drawLine(QPointF(6, 6), QPointF(16, 16))
         p.drawLine(QPointF(16, 6), QPointF(6, 16))
@@ -829,6 +844,111 @@ def apply_beautifier(img: QImage, dpr: float, base_color: str = ACCENT) -> QImag
     return out
 
 
+def copy_image_lossless(img: QImage) -> bool:
+    """Copia la imagen al portapapeles en calidad 100% sin pérdida:
+    en Windows escribe el formato nativo 'PNG' (usado por WhatsApp, Discord, Chrome,
+    Edge, Office y Figma) junto con CF_DIB de 32 bits sin comprimir para apps clásicas."""
+    if img.isNull():
+        return False
+
+    # Normalizar a RGB opaco (sin premultiplicación alfa que genere halos en apps externas)
+    clean = img.convertToFormat(QImage.Format.Format_RGB32)
+    clean.setDevicePixelRatio(1.0)
+    if clean.dotsPerMeterX() <= 0:
+        clean.setDotsPerMeterX(3780)
+        clean.setDotsPerMeterY(3780)
+
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    clean.save(buf, "PNG", 6)  # PNG es 100% lossless en cualquier nivel de compresión
+    png_bytes = bytes(buf.data())
+    buf.close()
+
+    if sys.platform == "win32" and png_bytes:
+        try:
+            import ctypes
+            import struct
+            import time
+
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            GMEM_MOVEABLE = 0x0002
+            CF_DIB = 8
+
+            u32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
+            u32.RegisterClipboardFormatW.restype = ctypes.c_uint
+            u32.OpenClipboard.argtypes = [ctypes.c_void_p]
+            u32.OpenClipboard.restype = ctypes.c_bool
+            u32.EmptyClipboard.restype = ctypes.c_bool
+            u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+            u32.SetClipboardData.restype = ctypes.c_void_p
+            u32.CloseClipboard.restype = ctypes.c_bool
+            k32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+            k32.GlobalAlloc.restype = ctypes.c_void_p
+            k32.GlobalLock.argtypes = [ctypes.c_void_p]
+            k32.GlobalLock.restype = ctypes.c_void_p
+            k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+            k32.GlobalUnlock.restype = ctypes.c_bool
+            k32.GlobalFree.argtypes = [ctypes.c_void_p]
+
+            def _put_global(fmt_id: int, payload: bytes) -> bool:
+                hmem = k32.GlobalAlloc(GMEM_MOVEABLE, len(payload))
+                if not hmem:
+                    return False
+                ptr = k32.GlobalLock(hmem)
+                if not ptr:
+                    k32.GlobalFree(hmem)
+                    return False
+                try:
+                    ctypes.memmove(ptr, payload, len(payload))
+                finally:
+                    k32.GlobalUnlock(hmem)
+                if not u32.SetClipboardData(fmt_id, hmem):
+                    k32.GlobalFree(hmem)
+                    return False
+                return True
+
+            # Construir CF_DIB (BITMAPINFOHEADER 40 bytes + píxeles BGRA bottom-up sin compresión)
+            w, h = clean.width(), clean.height()
+            bpl = clean.bytesPerLine()
+            row_bytes = w * 4
+            src = memoryview(clean.constBits())
+            rows = [bytes(src[y * bpl:y * bpl + row_bytes]) for y in range(h - 1, -1, -1)]
+            dib_hdr = struct.pack(
+                "<IiiHHIIiiII",
+                40, w, h, 1, 32, 0, row_bytes * h,
+                clean.dotsPerMeterX(), clean.dotsPerMeterY(), 0, 0
+            )
+            dib_bytes = dib_hdr + b"".join(rows)
+
+            cf_png = u32.RegisterClipboardFormatW("PNG")
+            opened = False
+            for _ in range(4):
+                if u32.OpenClipboard(None):
+                    opened = True
+                    break
+                time.sleep(0.025)
+            if opened:
+                try:
+                    u32.EmptyClipboard()
+                    ok_png = _put_global(cf_png, png_bytes) if cf_png else False
+                    ok_dib = _put_global(CF_DIB, dib_bytes)
+                    if ok_png or ok_dib:
+                        return True
+                finally:
+                    u32.CloseClipboard()
+        except Exception:
+            pass
+
+    # Respaldo Qt (otros sistemas o si el portapapeles Win32 estaba ocupado)
+    mime = QMimeData()
+    if png_bytes:
+        mime.setData("image/png", png_bytes)
+    mime.setImageData(clean)
+    QApplication.clipboard().setMimeData(mime)
+    return True
+
+
 _OCR_PS = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -856,22 +976,156 @@ foreach ($line in $res.Lines) { Write-Output $line.Text }
 """
 
 
-def run_windows_ocr(img: QImage) -> str:
-    """Extrae texto usando el motor OCR nativo de Windows (100% offline y gratis)."""
-    if sys.platform != "win32":
+_rapid_ocr = None
+_rapid_ocr_lock = threading.Lock()
+_rapid_ocr_failed = False
+
+
+def _get_rapid_ocr():
+    """Carga perezosa y segura de RapidOCR (PP-OCRv6 ONNX, 100% offline)."""
+    global _rapid_ocr, _rapid_ocr_failed
+    if _rapid_ocr is not None:
+        return _rapid_ocr
+    if _rapid_ocr_failed:
+        return None
+    with _rapid_ocr_lock:
+        if _rapid_ocr is not None:
+            return _rapid_ocr
+        if _rapid_ocr_failed:
+            return None
+        try:
+            import logging
+            logging.getLogger("RapidOCR").setLevel(logging.ERROR)
+            from rapidocr import RapidOCR
+            _rapid_ocr = RapidOCR()
+            return _rapid_ocr
+        except Exception:
+            _rapid_ocr_failed = True
+            return None
+
+
+def _reconstruct_ocr_lines(boxes, txts) -> str:
+    """Ordena los bloques detectados por RapidOCR en líneas visuales limpias
+    (agrupando palabras en la misma fila horizontal de izquierda a derecha)."""
+    if not txts:
         return ""
-    work = img
-    # Si el recorte es pequeño, escalar 2x y añadir margen mejora mucho la lectura
-    if work.width() < 200 or work.height() < 90:
-        work = work.scaled(work.width() * 2, work.height() * 2,
-                           Qt.AspectRatioMode.KeepAspectRatio,
-                           Qt.TransformationMode.SmoothTransformation)
-    pad = 20
-    padded = QImage(work.width() + pad * 2, work.height() + pad * 2,
-                    QImage.Format.Format_RGB32)
-    padded.fill( work.pixelColor(0, 0) if not work.isNull() else QColor("white"))
+    if boxes is None or len(boxes) != len(txts):
+        return "\n".join(str(t).strip() for t in txts if str(t).strip())
+
+    items = []
+    for box, txt in zip(boxes, txts):
+        t = str(txt).strip()
+        if not t:
+            continue
+        xs = [float(pt[0]) for pt in box]
+        ys = [float(pt[1]) for pt in box]
+        x1, x2 = min(xs), max(xs)
+        y1, y2 = min(ys), max(ys)
+        cy = (y1 + y2) * 0.5
+        h = max(4.0, y2 - y1)
+        items.append((cy, x1, x2, h, t))
+
+    if not items:
+        return ""
+    items.sort(key=lambda it: (it[0], it[1]))
+    lines: list[list[tuple]] = []
+    for it in items:
+        cy, x1, x2, h, t = it
+        placed = False
+        for row in reversed(lines):
+            ref_cy = sum(r[0] for r in row) / len(row)
+            ref_h = sum(r[3] for r in row) / len(row)
+            if abs(cy - ref_cy) <= max(h, ref_h) * 0.55:
+                row.append(it)
+                placed = True
+                break
+        if not placed:
+            lines.append([it])
+
+    out_lines = []
+    for row in lines:
+        row.sort(key=lambda r: r[1])
+        out_lines.append(" ".join(r[4] for r in row))
+    return "\n".join(out_lines)
+
+
+def run_rapid_ocr(img: QImage) -> str | None:
+    """Extrae texto con RapidOCR (PP-OCRv6 ONNX, 100% offline).
+    Devuelve None si RapidOCR no está disponible para activar el respaldo."""
+    engine = _get_rapid_ocr()
+    if engine is None:
+        return None
+    try:
+        import numpy as np
+
+        work = img
+        # Si el recorte es pequeño (ej. una sola línea, botón o URL), escalar 2x ayuda a detectar mejor
+        if work.width() < 320 or work.height() < 80:
+            scale = min(2.5, 1600.0 / max(1, max(work.width(), work.height())))
+            if scale > 1.1:
+                work = work.scaled(round(work.width() * scale), round(work.height() * scale),
+                                   Qt.AspectRatioMode.KeepAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+        # Margen limpio usando el color del borde para no recortar letras pegadas a la esquina
+        pad = 24
+        padded = QImage(work.width() + pad * 2, work.height() + pad * 2,
+                        QImage.Format.Format_RGB888)
+        bg_col = work.pixelColor(0, 0) if not work.isNull() else QColor("white")
+        padded.fill(bg_col)
+        p = QPainter(padded)
+        p.drawImage(pad, pad, work)
+        p.end()
+
+        bpl = padded.bytesPerLine()
+        w, h = padded.width(), padded.height()
+        arr = np.frombuffer(padded.constBits(), dtype=np.uint8).reshape((h, bpl))[:, :w * 3]
+        bgr = arr.reshape((h, w, 3))[:, :, ::-1].copy()
+
+        res = engine(bgr)
+        if res is None or not getattr(res, "txts", None):
+            return ""
+        return _reconstruct_ocr_lines(getattr(res, "boxes", None), res.txts)
+    except Exception:
+        return None
+
+
+def run_windows_ocr(img: QImage) -> str:
+    """Respaldo: extrae texto usando el motor OCR nativo de Windows con preprocesamiento
+    (escalado 2.5-3x, inversión automática de modo oscuro y contraste mejorado)."""
+    if sys.platform != "win32" or img.isNull():
+        return ""
+    scale = min(3.0, 2200.0 / max(1, max(img.width(), img.height())))
+    scale = max(1.0, scale)
+    work = img.scaled(round(img.width() * scale), round(img.height() * scale),
+                      Qt.AspectRatioMode.KeepAspectRatio,
+                      Qt.TransformationMode.SmoothTransformation) if scale > 1.05 else img
+    gray = work.convertToFormat(QImage.Format.Format_Grayscale8)
+    bpl = gray.bytesPerLine()
+    w, h = gray.width(), gray.height()
+    raw = bytes(gray.constBits())
+    samples = [raw[y * bpl + x] for y in range(0, h, 2) for x in range(0, w, 2)]
+    mean_luma = sum(samples) / max(1, len(samples))
+    invert = mean_luma < 128
+    samples.sort()
+    lo = samples[max(0, int(len(samples) * 0.02))] if samples else 0
+    hi = samples[min(len(samples) - 1, int(len(samples) * 0.98))] if samples else 255
+    span = max(1, hi - lo)
+    base_lo = (255 - hi) if invert else lo
+    lut = bytes(
+        max(0, min(255, round((((255 - v) if invert else v) - base_lo) * 255.0 / span)))
+        for v in range(256)
+    )
+    out_gray = QImage(w, h, QImage.Format.Format_Grayscale8)
+    for y in range(h):
+        src_row = raw[y * bpl:y * bpl + w]
+        dst_ptr = out_gray.scanLine(y)
+        dst_ptr[:w] = bytes(lut[b] for b in src_row)
+
+    pad = 40
+    padded = QImage(w + pad * 2, h + pad * 2, QImage.Format.Format_RGB32)
+    padded.fill(QColor("white"))
     p = QPainter(padded)
-    p.drawImage(pad, pad, work)
+    p.drawImage(pad, pad, out_gray)
     p.end()
 
     tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
@@ -893,6 +1147,15 @@ def run_windows_ocr(img: QImage) -> str:
             os.unlink(tmp.name)
         except OSError:
             pass
+
+
+def run_ocr(img: QImage) -> str:
+    """Ejecuta RapidOCR (PP-OCRv6 ONNX) y usa Windows OCR mejorado como respaldo."""
+    txt = run_rapid_ocr(img)
+    if txt:
+        return txt
+    win_txt = run_windows_ocr(img)
+    return win_txt if win_txt else (txt or "")
 
 
 class PinnedWindow(QWidget):
@@ -1007,7 +1270,7 @@ class PinnedWindow(QWidget):
         self._flash(f"{round(self.opac * 100)}%")
 
     def copy_img(self):
-        QApplication.clipboard().setImage(self.raw_img)
+        copy_image_lossless(self.raw_img)
         self._flash("Copiada")
 
     def save_img(self):
@@ -1034,10 +1297,11 @@ class PinnedWindow(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        p.setRenderHints(QPainter.RenderHint.Antialiasing |
-                         QPainter.RenderHint.SmoothPixmapTransform)
+        is_scaled = (self.img_w != self.base_w) or (self.img_h != self.base_h)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, is_scaled)
         ir = QRectF(self._img_rect())
         p.drawImage(ir, self.raw_img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         # Borde fino opcional (1.5 px) o totalmente sin borde
         if self.border_color:
@@ -1231,6 +1495,7 @@ class Overlay(QWidget):
     pinned = pyqtSignal(QImage, QPoint, float, str)
     ocr_requested = pyqtSignal(QImage)
     dialog_active = pyqtSignal(bool)
+    settings_requested = pyqtSignal(str)
 
     def __init__(self, pixmap: QPixmap, screen):
         super().__init__()
@@ -1360,6 +1625,9 @@ class Overlay(QWidget):
         self.folder_btn = self._tbtn("folder", "")
         self.folder_btn.clicked.connect(self._change_folder)
         row1.addWidget(self.folder_btn)
+        self.settings_btn = self._tbtn("settings", "Ajustes: cambiar tecla, carpeta o ver tutorial")
+        self.settings_btn.clicked.connect(self._show_settings_menu)
+        row1.addWidget(self.settings_btn)
         row1.addSpacing(4)
         for name, text, icon, fn in (("copy", "Copiar", "copy", self.copy),
                                      ("save", "Guardar", "save", self.save)):
@@ -1375,10 +1643,10 @@ class Overlay(QWidget):
             b.clicked.connect(fn)
             row1.addWidget(b)
             setattr(self, name + "_btn", b)
-        self.copy_btn.setToolTip("Copiar al portapapeles  (Enter / Ctrl+C)\nGuardar y copiar  (Ctrl+Shift+C)")
+        self.copy_btn.setToolTip("Copiar al portapapeles sin pérdida  (Enter / Ctrl+C)\nGuardar y copiar  (Ctrl+Shift+C)")
         root.addLayout(row1)
 
-        # ---- barra superior permanente con botón real "✕ Salir (Esc)"
+        # ---- barra superior permanente con accesos "⚙ Tecla / Carpeta" y "✕ Salir (Esc)"
         self.top_bar = Panel(self)
         self.top_bar.setObjectName("topbar")
         self.top_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -1386,10 +1654,22 @@ class Overlay(QWidget):
         self.top_bar.setCursor(Qt.CursorShape.ArrowCursor)
         tb_lay = QHBoxLayout(self.top_bar)
         tb_lay.setContentsMargins(14, 6, 8, 6)
-        tb_lay.setSpacing(10)
+        tb_lay.setSpacing(8)
         lbl_hint = QLabel("Arrastra para seleccionar el área   ·   Clic derecho o Esc para salir")
         lbl_hint.setObjectName("tophint")
         tb_lay.addWidget(lbl_hint)
+        self.top_cfg_btn = QToolButton()
+        self.top_cfg_btn.setObjectName("topcfg")
+        self.top_cfg_btn.setText("Tecla / Carpeta")
+        self.top_cfg_btn.setIcon(tool_icon("settings", "#e8e8ee"))
+        self.top_cfg_btn.setIconSize(QSize(15, 15))
+        self.top_cfg_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.top_cfg_btn.setFixedHeight(30)
+        self.top_cfg_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.top_cfg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_cfg_btn.setToolTip("Cambiar tecla de captura, carpeta de guardado o abrir tutorial")
+        self.top_cfg_btn.clicked.connect(self._show_top_settings_menu)
+        tb_lay.addWidget(self.top_cfg_btn)
         self.top_exit_btn = QToolButton()
         self.top_exit_btn.setObjectName("close")
         self.top_exit_btn.setText("Salir (Esc)")
@@ -1615,6 +1895,39 @@ class Overlay(QWidget):
             self._refresh_folder_tips()
             self.message.emit(f"Las capturas se guardarán en: {d}")
 
+    def _exec_settings_menu(self, anchor_btn: QToolButton):
+        _, _, hk_label = get_capture_hotkey()
+        m = QMenu(self)
+        m.addAction(f"Cambiar tecla de captura ({hk_label})…",
+                    lambda: self._request_app_setting("hotkey"))
+        m.addSeparator()
+        m.addAction("Cambiar carpeta de capturas…", self._change_folder)
+        m.addAction("Crear nueva carpeta de capturas…",
+                    lambda: self._request_app_setting("create_folder"))
+        m.addAction("Abrir carpeta de capturas",
+                    lambda: self._request_app_setting("open_folder"))
+        m.addSeparator()
+        m.addAction("Tutorial / Configuración inicial…",
+                    lambda: self._request_app_setting("tutorial"))
+        gpos = anchor_btn.mapToGlobal(QPoint(0, anchor_btn.height() + 4))
+        self.dialog_active.emit(True)
+        try:
+            m.exec(gpos)
+        finally:
+            self.dialog_active.emit(False)
+            if not self._closing:
+                force_foreground_window(self)
+
+    def _show_settings_menu(self):
+        self._exec_settings_menu(self.settings_btn)
+
+    def _show_top_settings_menu(self):
+        self._exec_settings_menu(self.top_cfg_btn)
+
+    def _request_app_setting(self, action: str):
+        self.settings_requested.emit(action)
+        self.cancel()
+
     def _place_top_bar(self):
         self.top_bar.adjustSize()
         tw, th = self.top_bar.width(), self.top_bar.height()
@@ -1743,12 +2056,12 @@ class Overlay(QWidget):
         p = QPainter(self)
         p.drawImage(QPointF(0, 0), self.dim)
         p.setRenderHints(QPainter.RenderHint.Antialiasing |
-                         QPainter.RenderHint.TextAntialiasing |
-                         QPainter.RenderHint.SmoothPixmapTransform)
+                         QPainter.RenderHint.TextAntialiasing)
         if self.sel:
             s = self.sel
             src = QRectF(s.x() * self.dpr, s.y() * self.dpr,
                          s.width() * self.dpr, s.height() * self.dpr)
+            # Sin SmoothPixmapTransform al dibujar la captura 1:1 para mantener texto nítido
             p.drawImage(QRectF(s), self.img, src)
             # Sin clip: las anotaciones pueden extenderse fuera del área seleccionada
             if self.annots:
@@ -2173,8 +2486,8 @@ class Overlay(QWidget):
         img = self.render_result()
         if img is None:
             return
-        QApplication.clipboard().setImage(img)  # sin recompresión
-        self.message.emit("Captura copiada al portapapeles")
+        copy_image_lossless(img)  # PNG sin pérdida + CF_DIB 32-bit
+        self.message.emit("Captura copiada al portapapeles (sin pérdida)")
         self.cancel()
 
     def save(self):
@@ -2212,7 +2525,7 @@ class Overlay(QWidget):
         if img is None:
             return
         # Copiar primero (siempre funciona, independiente del guardado)
-        QApplication.clipboard().setImage(img)
+        copy_image_lossless(img)
         folder = get_save_dir()
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -2427,6 +2740,16 @@ QLineEdit {{
     border-radius:8px; padding:7px 10px; font-size:13px;
 }}
 QLineEdit:focus {{ border-color:{ACCENT}; }}
+QPlainTextEdit {{
+    background:#101218; color:#f1f5f9; border:1px solid #353b4d;
+    border-radius:10px; padding:10px 12px; font-family:'Segoe UI','Consolas';
+    font-size:13px; selection-background-color:{ACCENT};
+}}
+QPlainTextEdit:focus {{ border-color:{ACCENT}; }}
+QLabel#okpill {{
+    background:#132a1e; color:#4ade80; border:1px solid #22543d;
+    border-radius:7px; padding:3px 9px; font-size:11px; font-weight:600;
+}}
 QPushButton {{
     background:#252936; color:#e8e8ee; border:1px solid #353b4d;
     border-radius:8px; padding:7px 14px; font-size:12px; font-weight:600;
@@ -3176,6 +3499,91 @@ class TutorialDialog(QDialog):
             self.capture_requested.emit()
 
 
+class OcrResultDialog(QDialog):
+    """Ventana emergente editable para revisar, corregir y copiar el texto extraído por OCR."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{APP_NAME} — Texto extraído (OCR)")
+        self.setWindowIcon(make_icon())
+        self.setStyleSheet(DIALOG_QSS)
+        self.setMinimumSize(520, 320)
+        self.resize(560, 360)
+        self.setWindowFlags(
+            (self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+            | Qt.WindowType.WindowStaysOnTopHint)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        ico = QLabel()
+        ico.setPixmap(tool_icon("ocr", "#00C2E0").pixmap(26, 26))
+        hdr.addWidget(ico)
+        t = QLabel("Texto extraído (OCR)")
+        t.setObjectName("title")
+        hdr.addWidget(t)
+        hdr.addStretch()
+        self.pill = QLabel("✓ Copiado al portapapeles")
+        self.pill.setObjectName("okpill")
+        hdr.addWidget(self.pill)
+        root.addLayout(hdr)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setPlainText(text)
+        self.editor.textChanged.connect(self._on_text_changed)
+        root.addWidget(self.editor, 1)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.meta_lbl = QLabel()
+        self.meta_lbl.setObjectName("muted")
+        foot.addWidget(self.meta_lbl)
+        foot.addStretch()
+
+        self.copy_btn = QPushButton("Copiar texto")
+        self.copy_btn.setObjectName("primary")
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.clicked.connect(self._copy_text)
+        foot.addWidget(self.copy_btn)
+
+        close_btn = QPushButton("Cerrar (Esc)")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self.accept)
+        foot.addWidget(close_btn)
+        root.addLayout(foot)
+
+        self._update_meta()
+        _center_on_cursor_screen(self)
+
+    def _update_meta(self):
+        txt = self.editor.toPlainText()
+        lines = len(txt.splitlines()) if txt else 0
+        self.meta_lbl.setText(f"{lines} línea{'s' if lines != 1 else ''} · {len(txt)} caracteres  ·  Editable")
+
+    def _on_text_changed(self):
+        self._update_meta()
+        self.pill.setText("Editado (pulsa Copiar)")
+        self.pill.setStyleSheet(
+            "background:#27223d; color:#c4b5fd; border:1px solid #5b47a8;"
+            "border-radius:7px; padding:3px 9px; font-size:11px; font-weight:600;")
+
+    def _copy_text(self):
+        QApplication.clipboard().setText(self.editor.toPlainText())
+        self.pill.setText("✓ Copiado al portapapeles")
+        self.pill.setStyleSheet("")
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (
+                e.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self._copy_text()
+            self.accept()
+            return
+        super().keyPressEvent(e)
+
+
 # ============================================================ aplicación
 class App(QObject):
     hotkey = pyqtSignal()
@@ -3189,6 +3597,7 @@ class App(QObject):
         self._hotkeys_paused = False
         self._tutorial_dlg: TutorialDialog | None = None
         self._hotkey_dlg: HotkeyDialog | None = None
+        self._ocr_dlg: OcrResultDialog | None = None
         self.ocr_done.connect(self._on_ocr_done)
 
         # Crea automáticamente la carpeta de capturas (Imágenes\FizzShot) si no existe
@@ -3297,7 +3706,7 @@ class App(QObject):
         """Pre-renderiza iconos vectoriales y fuentes en segundo plano tras iniciar."""
         for key, _, _ in TOOLS:
             tool_icon(key)
-        for key in ("undo", "redo", "beautify", "pin", "ocr", "folder",
+        for key in ("undo", "redo", "beautify", "pin", "ocr", "folder", "settings",
                     "copy", "save", "close", "minus", "plus"):
             tool_icon(key)
         tool_icon("copy", "#ffffff")
@@ -3474,10 +3883,23 @@ class App(QObject):
         self.overlay.pinned.connect(self._on_pinned)
         self.overlay.ocr_requested.connect(self._start_ocr)
         self.overlay.dialog_active.connect(self._on_dialog_active)
+        self.overlay.settings_requested.connect(self._on_overlay_settings)
         self._register_esc_hotkeys()
         self.overlay.show()
         force_foreground_window(self.overlay)
         QTimer.singleShot(30, lambda: force_foreground_window(self.overlay) if self.overlay else None)
+
+    def _on_overlay_settings(self, action: str):
+        """Abre ajustes, tecla, carpeta o tutorial al salir del overlay sin bloquearlo."""
+        actions = {
+            "hotkey": lambda: self.open_hotkey_dialog(None),
+            "create_folder": self.create_folder,
+            "open_folder": self.open_folder,
+            "tutorial": self.show_tutorial,
+        }
+        fn = actions.get(action)
+        if fn:
+            QTimer.singleShot(80, fn)
 
     def _overlay_closed(self):
         self._unregister_esc_hotkeys()
@@ -3495,19 +3917,31 @@ class App(QObject):
         force_foreground_window(pin)
 
     def _start_ocr(self, img: QImage):
+        self.tray.showMessage(f"{APP_NAME} — OCR", "Analizando texto…",
+                              QSystemTrayIcon.MessageIcon.Information, 1500)
         def worker():
-            txt = run_windows_ocr(img)
+            txt = run_ocr(img)
             self.ocr_done.emit(txt)
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_ocr_done(self, txt: str):
         if txt:
             QApplication.clipboard().setText(txt)
-            preview = txt if len(txt) <= 120 else txt[:117] + "…"
-            self.tray.showMessage(f"{APP_NAME} — Texto copiado (OCR)", preview)
+            if self._ocr_dlg is not None:
+                self._ocr_dlg.close()
+            dlg = OcrResultDialog(txt)
+            dlg.finished.connect(self._on_ocr_dlg_closed)
+            self._ocr_dlg = dlg
+            dlg.show()
+            force_foreground_window(dlg)
         else:
             self.tray.showMessage(f"{APP_NAME} — OCR",
                                   "No se detectó texto reconocible en el área seleccionada.")
+
+    def _on_ocr_dlg_closed(self):
+        if self._ocr_dlg is not None:
+            self._ocr_dlg.deleteLater()
+            self._ocr_dlg = None
 
     def _on_saved(self, path: str):
         """Muestra notificación clickeable al guardar una captura."""
@@ -3557,6 +3991,8 @@ def main():
             except Exception:
                 pass
 
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     if "--make-icon" in sys.argv:  # usado por instalar.bat para el .exe
         out = sys.argv[sys.argv.index("--make-icon") + 1]
