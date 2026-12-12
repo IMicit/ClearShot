@@ -589,28 +589,79 @@ def draw_waveform(p: QPainter, w: int, h: int, t: float, speaking: bool):
         p.drawRoundedRect(QRectF(sx + i * (bw + gap), by - bh / 2, bw, bh), 3, 3)
 
 
-def draw_papercut_subtitles(p: QPainter, w: int, h: int, words: list[dict], t: float, is_vert: bool):
-    """Subtítulos compactos tipo recorte de papel crema + palabra activa en cinta naranja."""
+def build_subtitle_groups(words: list[dict], segments: list[tuple[str, str]]) -> list[list[dict]]:
+    """Agrupa las palabras respetando estrictamente signos de puntuación (comas, puntos,
+    interrogación, exclamación) para nunca cortar una frase a la mitad."""
+    import re
     if not words:
+        return []
+    # Construye los tokens originales con puntuación por cláusula natural
+    clauses: list[list[str]] = []
+    for _, seg_txt in segments:
+        # Divide por pausas naturales manteniendo la puntuación pegada a la palabra final
+        parts = [p.strip() for p in re.split(r"(?<=[,.?!—;:])\s+", seg_txt.strip()) if p.strip()]
+        for part in parts:
+            toks = part.split()
+            # Si una cláusula supera 4 palabras, pártela equilibradamente (ej. 6 -> 3+3, 5 -> 3+2)
+            while len(toks) > 4:
+                split_at = 3 if len(toks) in (5, 6) else 4
+                clauses.append(toks[:split_at])
+                toks = toks[split_at:]
+            if toks:
+                clauses.append(toks)
+
+    # Alinea los timestamps de edge_tts (palabras limpias) a cada cláusula puntuada
+    groups: list[list[dict]] = []
+    wi = 0
+    total_w = len(words)
+    for cl in clauses:
+        grp = []
+        for display_tok in cl:
+            if wi < total_w:
+                w = words[wi]
+                grp.append({"word": display_tok, "start": w["start"], "end": w["end"]})
+                wi += 1
+            elif grp:
+                grp.append({"word": display_tok, "start": grp[-1]["end"], "end": grp[-1]["end"] + 0.15})
+        if grp:
+            groups.append(grp)
+    # Cualquier palabra sobrante al final
+    if wi < total_w:
+        tail = [{"word": w["word"], "start": w["start"], "end": w["end"]} for w in words[wi:]]
+        if tail:
+            groups.append(tail)
+    return groups
+
+
+def draw_papercut_subtitles(p: QPainter, w: int, h: int, groups: list[list[dict]], t: float, is_vert: bool):
+    """Subtítulos compactos tipo recorte de papel crema + palabra activa en cinta naranja,
+    respetando cortes de puntuación y cláusulas naturales."""
+    if not groups:
         return
-    chunk_size = 4
-    active_i = -1
-    for i, wd in enumerate(words):
-        if wd["start"] - 0.04 <= t <= wd["end"] + 0.14:
-            active_i = i
+    active_g_idx = -1
+    active_w_idx = -1
+    for gi, grp in enumerate(groups):
+        g_start = grp[0]["start"] - 0.04
+        g_end = grp[-1]["end"] + 0.14
+        if g_start <= t <= g_end:
+            active_g_idx = gi
+            for wi, wd in enumerate(grp):
+                if wd["start"] - 0.04 <= t <= wd["end"] + 0.12:
+                    active_w_idx = wi
+                    break
+            if active_w_idx < 0:
+                active_w_idx = len(grp) - 1
             break
-    if active_i < 0:
+    if active_g_idx < 0:
         return
 
-    g_start = (active_i // chunk_size) * chunk_size
-    group = words[g_start:g_start + chunk_size]
+    group = groups[active_g_idx]
     font_pt = 22 if is_vert else 23
     f = QFont("Segoe UI", font_pt)
     f.setBold(True)
     p.setFont(f)
     fm = p.fontMetrics()
 
-    # Dibuja toda la frase sobre una cinta crema inclinada y resalta la palabra activa en naranja
     full_str = " ".join(x["word"] for x in group)
     tw = fm.horizontalAdvance(full_str)
     th = fm.height()
@@ -618,7 +669,7 @@ def draw_papercut_subtitles(p: QPainter, w: int, h: int, words: list[dict], t: f
 
     p.save()
     p.translate(w / 2, y_pos)
-    p.rotate(-1.3 if (g_start // chunk_size) % 2 == 0 else 1.3)
+    p.rotate(-1.3 if active_g_idx % 2 == 0 else 1.3)
     bg_r = QRectF(-(tw / 2 + 22), -(th / 2 + 9), tw + 44, th + 18)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(0, 0, 0, 85))
@@ -631,7 +682,7 @@ def draw_papercut_subtitles(p: QPainter, w: int, h: int, words: list[dict], t: f
     for idx_in_g, wd in enumerate(group):
         txt = wd["word"]
         w_px = fm.horizontalAdvance(txt)
-        is_act = (g_start + idx_in_g == active_i)
+        is_act = (idx_in_g == active_w_idx)
         if is_act:
             hi_r = QRectF(cx - 7, -(th / 2 + 5), w_px + 14, th + 10)
             p.setBrush(QColor(TAPE_ORANGE))
@@ -643,6 +694,138 @@ def draw_papercut_subtitles(p: QPainter, w: int, h: int, words: list[dict], t: f
         p.setPen(Qt.PenStyle.NoPen)
         cx += w_px + space_w
     p.restore()
+
+
+def build_meta_from_external_voice(lang: str, voice_file: Path) -> dict:
+    """Genera timestamps alineados a pausas reales y duración exacta de un MP3/WAV externo
+    (por ejemplo de ElevenLabs o grabación propia) + sintetiza el beat 122 BPM exacto."""
+    import subprocess
+    OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    # Convierte a WAV mono 16kHz temporal para medir duración y envolvente de voz
+    tmp_wav = OUT_ROOT / f"_ext_{lang}.wav"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-i", str(voice_file), "-ac", "1", "-ar", "16000", str(tmp_wav)],
+        check=True,
+    )
+    with wave.open(str(tmp_wav), "rb") as wf:
+        sr = wf.getframerate()
+        n = wf.getnframes()
+        raw = wf.readframes(n)
+    samples = struct.unpack(f"<{n}h", raw)
+    voice_dur = n / sr
+
+    # Encuentra inicio/fin real del habla (ignora silencio inicial/final)
+    win = int(sr * 0.03)  # ventanas de 30ms
+    energies = []
+    for i in range(0, len(samples), win):
+        chunk = samples[i:i + win]
+        if not chunk:
+            continue
+        rms = math.sqrt(sum(s * s for s in chunk) / len(chunk)) / 32768.0
+        energies.append(rms)
+    thr = max(0.015, (max(energies) if energies else 0.1) * 0.08)
+    first_i = next((i for i, e in enumerate(energies) if e > thr), 0)
+    last_i = next((i for i in range(len(energies) - 1, -1, -1) if energies[i] > thr), len(energies) - 1)
+    speech_start = max(0.0, first_i * 0.03)
+    speech_end = min(voice_dur, (last_i + 1) * 0.03)
+    speech_span = max(1.0, speech_end - speech_start)
+
+    cfg = SCRIPTS[lang]
+    # Pondera tiempo por longitud de caracteres + pausas de puntuación
+    seg_weights = []
+    all_word_items = []
+    for sid, txt in cfg["segments"]:
+        toks = txt.split()
+        w_list = []
+        for tk in toks:
+            bonus = 4.5 if tk[-1] in ".?!" else (2.5 if tk[-1] in ",;:" else 0.0)
+            w_list.append(max(2.0, len(tk)) + bonus)
+        seg_weights.append((sid, toks, w_list))
+        for tk, wt in zip(toks, w_list):
+            all_word_items.append((sid, tk, wt))
+
+    total_wt = sum(wt for _, _, wt in all_word_items)
+    words = []
+    cur_t = speech_start
+    cuts_map: dict[str, list[float]] = {}
+    for sid, tk, wt in all_word_items:
+        dur = speech_span * (wt / max(1.0, total_wt))
+        st = cur_t
+        en = cur_t + max(0.08, dur * 0.92)
+        words.append({"word": tk, "start": st, "end": en})
+        if sid not in cuts_map:
+            cuts_map[sid] = [st, en]
+        else:
+            cuts_map[sid][1] = en
+        cur_t += dur
+
+    cuts = []
+    for i, (sid, _, _) in enumerate(seg_weights):
+        t0, t1 = cuts_map[sid]
+        if i == 0:
+            t0 = 0.0
+        cuts.append({"id": sid, "start": t0, "end": t1})
+    for i in range(len(cuts) - 1):
+        cuts[i]["end"] = cuts[i + 1]["start"]
+    total_dur = voice_dur + 1.0
+    cuts[-1]["end"] = total_dur
+
+    meta = {"duration": total_dur, "cuts": cuts, "words": words}
+    (OUT_ROOT / f"_meta_{lang}.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_wav.unlink(missing_ok=True)
+
+    # Copia el audio original al slot esperado y sintetiza el beat 122 BPM exacto
+    import shutil
+    shutil.copy2(voice_file, OUT_ROOT / f"_voice_{lang}.mp3")
+    _synthesize_beat(OUT_ROOT / f"_beat_{lang}.wav", total_dur, [c["start"] for c in cuts[1:]])
+    print(f"OK External Voice ({lang}): {len(words)} words, {total_dur:.2f}s <- {voice_file}")
+    return meta
+
+
+def _synthesize_beat(wav: Path, total_dur: float, cut_ts: list[float]):
+    """Beat 122 BPM limpio + swoosh sutil en cortes."""
+    sr = 48000
+    n_samples = int(sr * (total_dur + 0.4))
+    beat_dur = 60.0 / 122.0
+    step_dur = beat_dur / 4.0
+    chords = [(220.0, 261.63, 329.63), (174.61, 220.0, 261.63),
+              (261.63, 329.63, 392.0), (196.0, 246.94, 293.66)]
+    bass_n = [110.0, 87.31, 130.81, 98.0]
+    seed = 987654
+    buf = bytearray(n_samples * 4)
+    for i in range(n_samples):
+        t = i / sr
+        bf = t / beat_dur
+        bbar = bf % 4.0
+        bfrac = bf % 1.0
+        bar = int(bf // 4.0) % 4
+        sfrac = (t / step_dur) % 1.0
+        sidx = int(t / step_dur) % 16
+        seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
+        noise = (seed / 0x3FFFFFFF) - 1.0
+
+        kick = 0.48 * math.exp(-bfrac * 24.0) * math.sin(2 * math.pi * (140 * math.exp(-bfrac * 18) + 48) * bfrac * beat_dur) if bfrac < 0.18 else 0.0
+        snare = 0.20 * math.exp(-(bbar - (1.0 if bbar < 2.0 else 3.0)) * 28.0) * noise if (1.0 <= bbar < 1.15 or 3.0 <= bbar < 3.15) else 0.0
+        hat = 0.10 * math.exp(-sfrac * 22.0) * noise if (sidx in (2, 6, 10, 14) and sfrac < 0.35) else 0.0
+        bass = 0.18 * math.sin(2 * math.pi * bass_n[bar] * t)
+        c1, c2, c3 = chords[bar]
+        pe = math.exp(-sfrac * 5.0) if sidx in (0, 3, 6, 10, 12) else 0.22
+        ch = 0.075 * min(1.0, bfrac * 4.5) * pe * (math.sin(2 * math.pi * c1 * t) + math.sin(2 * math.pi * c2 * t) + math.sin(2 * math.pi * c3 * t))
+        sfx = 0.0
+        for ct in cut_ts:
+            dt = t - ct
+            if 0.0 <= dt < 0.12:
+                sfx += 0.24 * math.exp(-dt * 32.0) * math.sin(2 * math.pi * (480 + dt * 2200) * dt)
+        fade = min(1.0, t / 0.25) * (max(0.0, (total_dur - t) / 0.8) if t > total_dur - 0.8 else 1.0)
+        v = max(-0.95, min(0.95, (kick + snare + hat + bass + ch + sfx) * fade))
+        iv = int(v * 32767)
+        struct.pack_into("<hh", buf, i * 4, iv, iv)
+    with wave.open(str(wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(buf)
 
 
 async def ensure_tts_and_beat(lang: str) -> dict:
@@ -689,51 +872,7 @@ async def ensure_tts_and_beat(lang: str) -> dict:
 
     meta = {"duration": total_dur, "cuts": cuts, "words": words}
     meta_p.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    # Beat 122 BPM limpio + swoosh sutil en cortes
-    sr = 48000
-    n_samples = int(sr * (total_dur + 0.4))
-    beat_dur = 60.0 / 122.0
-    step_dur = beat_dur / 4.0
-    chords = [(220.0, 261.63, 329.63), (174.61, 220.0, 261.63),
-              (261.63, 329.63, 392.0), (196.0, 246.94, 293.66)]
-    bass_n = [110.0, 87.31, 130.81, 98.0]
-    cut_ts = [c["start"] for c in cuts[1:]]
-    seed = 987654
-    buf = bytearray(n_samples * 4)
-    for i in range(n_samples):
-        t = i / sr
-        bf = t / beat_dur
-        bbar = bf % 4.0
-        bfrac = bf % 1.0
-        bar = int(bf // 4.0) % 4
-        sfrac = (t / step_dur) % 1.0
-        sidx = int(t / step_dur) % 16
-        seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
-        noise = (seed / 0x3FFFFFFF) - 1.0
-
-        kick = 0.48 * math.exp(-bfrac * 24.0) * math.sin(2 * math.pi * (140 * math.exp(-bfrac * 18) + 48) * bfrac * beat_dur) if bfrac < 0.18 else 0.0
-        snare = 0.20 * math.exp(-(bbar - (1.0 if bbar < 2.0 else 3.0)) * 28.0) * noise if (1.0 <= bbar < 1.15 or 3.0 <= bbar < 3.15) else 0.0
-        hat = 0.10 * math.exp(-sfrac * 22.0) * noise if (sidx in (2, 6, 10, 14) and sfrac < 0.35) else 0.0
-        bass = 0.18 * math.sin(2 * math.pi * bass_n[bar] * t)
-        c1, c2, c3 = chords[bar]
-        pe = math.exp(-sfrac * 5.0) if sidx in (0, 3, 6, 10, 12) else 0.22
-        ch = 0.075 * min(1.0, bfrac * 4.5) * pe * (math.sin(2 * math.pi * c1 * t) + math.sin(2 * math.pi * c2 * t) + math.sin(2 * math.pi * c3 * t))
-        sfx = 0.0
-        for ct in cut_ts:
-            dt = t - ct
-            if 0.0 <= dt < 0.12:
-                sfx += 0.24 * math.exp(-dt * 32.0) * math.sin(2 * math.pi * (480 + dt * 2200) * dt)
-        fade = min(1.0, t / 0.25) * (max(0.0, (total_dur - t) / 0.8) if t > total_dur - 0.8 else 1.0)
-        v = max(-0.95, min(0.95, (kick + snare + hat + bass + ch + sfx) * fade))
-        iv = int(v * 32767)
-        struct.pack_into("<hh", buf, i * 4, iv, iv)
-    with wave.open(str(wav), "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(buf)
-
+    _synthesize_beat(wav, total_dur, [c["start"] for c in cuts[1:]])
     print(f"OK Audio ({lang}): {len(words)} words, {total_dur:.2f}s")
     return meta
 
@@ -751,6 +890,7 @@ def render_aspect(lang: str, aspect: str, meta: dict):
     bg_img = make_paper_bg(w, h)
     cuts = meta["cuts"]
     words = meta["words"]
+    groups = build_subtitle_groups(words, SCRIPTS[lang]["segments"])
     total_dur = meta["duration"]
     total_frames = int(math.ceil(total_dur * FPS))
     stage_cx = w / 2.0
@@ -783,7 +923,7 @@ def render_aspect(lang: str, aspect: str, meta: dict):
                          QPainter.RenderHint.SmoothPixmapTransform)
         p.drawImage(0, 0, bg_img)
         draw_fn[seg["id"]](p, stage_cx, stage_cy, stage_sc, prog, is_en)
-        draw_papercut_subtitles(p, w, h, words, t, is_vert)
+        draw_papercut_subtitles(p, w, h, groups, t, is_vert)
         draw_waveform(p, w, h, t, speaking)
         p.end()
         frame.save(str(frames_dir / f"frame_{f:04d}.jpg"), "JPG", 90)
@@ -795,10 +935,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--lang", default="es", choices=["es", "en"])
     ap.add_argument("--aspect", default="both", choices=["9:16", "16:9", "both"])
+    ap.add_argument("--voice-file", default="", help="Ruta a MP3/WAV externo (ej. ElevenLabs)")
     args = ap.parse_args()
 
     app = QApplication(sys.argv[:1])
-    meta = asyncio.run(ensure_tts_and_beat(args.lang))
+    if args.voice_file:
+        meta = build_meta_from_external_voice(args.lang, Path(args.voice_file))
+    else:
+        meta = asyncio.run(ensure_tts_and_beat(args.lang))
     aspects = ["9:16", "16:9"] if args.aspect == "both" else [args.aspect]
     for asp in aspects:
         render_aspect(args.lang, asp, meta)
