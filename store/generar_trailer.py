@@ -32,27 +32,29 @@ FPS = 30
 
 SCRIPTS = {
     "en": {
-        "voice": "en-US-AndrewMultilingualNeural",
-        "rate": "+14%",
+        "voice": "en-US-EmmaMultilingualNeural",
+        "rate": "+20%",
+        "pitch": "+6Hz",
         "segments": [
-            ("intro", "Still taking boring screenshots on Windows? Meet FizzShot!"),
-            ("s1", "Press Print Screen to annotate any webpage and blur private info in one second."),
-            ("s2", "Make posts pop for WhatsApp and Instagram with one click."),
-            ("s3", "Pin bank details or notes right on top — no more Alt Tab."),
-            ("s4", "And copy text from YouTube or PDFs completely offline."),
-            ("outro", "Download FizzShot free on Microsoft Store!"),
+            ("intro", "WAIT! Stop taking boring screenshots on Windows! Meet FizzShot!"),
+            ("s1", "Hit Print Screen, highlight any webpage, and blur private info in ONE second!"),
+            ("s2", "Make your posts POP for WhatsApp and Instagram in just one click!"),
+            ("s3", "Pin bank details or notes right on top — goodbye Alt Tab forever!"),
+            ("s4", "Even copy text straight out of YouTube videos and PDFs, totally offline!"),
+            ("outro", "Download FizzShot FREE on Microsoft Store right now!"),
         ],
     },
     "es": {
-        "voice": "es-MX-JorgeNeural",
-        "rate": "+14%",
+        "voice": "es-MX-DaliaNeural",
+        "rate": "+22%",
+        "pitch": "+8Hz",
         "segments": [
-            ("intro", "¿Sigues sacando capturas aburridas en Windows? ¡Conoce FizzShot!"),
-            ("s1", "Pulsa Imprimir Pantalla para anotar cualquier web y pixelar datos privados en un segundo."),
-            ("s2", "Embellece tus capturas para WhatsApp e Instagram con un clic."),
-            ("s3", "Fija datos bancarios o notas siempre encima, adiós al Alt Tab."),
-            ("s4", "Y copia texto de YouTube o PDFs sin internet."),
-            ("outro", "¡Descarga FizzShot gratis en Microsoft Store!"),
+            ("intro", "¡ESPERA! ¡Deja de sacar capturas aburridas en Windows! ¡Conoce FizzShot!"),
+            ("s1", "¡Aprieta Imprimir Pantalla, anota cualquier web y pixela datos privados en UN segundo!"),
+            ("s2", "¡Haz que tus capturas brillen en WhatsApp e Instagram con un solo clic!"),
+            ("s3", "¡Fija datos bancarios o notas siempre encima y dile adiós al Alt Tab!"),
+            ("s4", "¡Y copia texto directo de videos de YouTube o PDFs, cien por ciento sin internet!"),
+            ("outro", "¡Descarga FizzShot GRATIS en Microsoft Store ahora mismo!"),
         ],
     },
 }
@@ -77,6 +79,8 @@ async def _gen_tts(lang: str, out_mp3: Path, out_meta: Path):
         full_text,
         voice=cfg["voice"],
         rate=cfg["rate"],
+        pitch=cfg.get("pitch", "+0Hz"),
+        volume="+15%",
         boundary="WordBoundary",
     )
     words = []
