@@ -12,9 +12,15 @@ Esta guía contiene todo el material **optimizado para ASO (App Store Optimizati
 
 ## 1. Configuración General en Partner Center
 
+### Product name (Nombre SEO recomendado)
+- En Partner Center → **Product management → Product names**, reserva el nombre **`FizzShot - Screenshot & OCR`** (y mantén también reservado **`FizzShot`** para que coincida con el `DisplayName` de `AppxManifest.xml`).
+- En cada *Store listing*, selecciona **`FizzShot - Screenshot & OCR`** como nombre visible en la tienda: el título es el campo con mayor peso en el buscador de Microsoft Store.
+
 ### Pricing and availability (Precio y disponibilidad)
 - **Markets:** Todos los mercados (*All markets*).
-- **Base price:** **Free** (o precio con **Free trial de 7 días** si decides monetizar con pago único; el modelo gratuito o con prueba maximiza la velocidad de descargas y reseñas iniciales).
+- **Base price:** **`$0.99 USD`** (nivel de entrada más accesible de la Microsoft Store).
+- **Free trial:** **`Time-limited trial → 7 days`** (prueba gratuita completa de 7 días sin fricción).
+- **Pagos (PayPal):** En Partner Center → **Account settings → Payout and tax profiles**, configura tu cuenta de **PayPal** como método de pago (Microsoft deposita automáticamente al alcanzar el umbral mínimo).
 
 ### Properties (Propiedades)
 - **Category:** `Utilities & tools` *(Utilidades y herramientas)*
@@ -23,6 +29,10 @@ Esta guía contiene todo el material **optimizado para ASO (App Store Optimizati
   https://github.com/IMicit/ClearShot/blob/main/PRIVACY.md
   ```
 - **System requirements:** Windows 10 versión 1809 (build 17763) o superior, x64.
+
+### Store Product ID (para el aviso único de reseña en la app)
+- En Partner Center → **Product management → Product identity**, copia el valor **Store ID** (12 caracteres, ej. `9NXXXXXXXXXX`) y pégalo en `STORE_PRODUCT_ID` dentro de `clearshot.py` antes de compilar el `.msix`.
+- Tras **15 capturas exitosas**, FizzShot mostrará **una sola vez** un aviso discreto (`Sí, calificar` / `No, gracias` / `No volver a mostrar`) que abre directamente la ventana de reseñas de la Microsoft Store.
 
 ---
 
@@ -100,6 +110,9 @@ Sube los 4 archivos de **`store\screenshots\en-us\`** en este orden:
 3. `03_pin_to_screen.png`
 4. `04_offline_ai_ocr.png`
 
+### Store trailer (`en-US` — 1920×1080, 18s MP4)
+Sube **`store\trailer\FizzShot_Trailer_EN.mp4`** en la sección **Trailers** (como miniatura puedes usar `01_capture_and_annotate.png`).
+
 ### Store logo (`300×300`)
 Sube **`store\assets\StoreListing_300x300.png`**.
 
@@ -176,6 +189,9 @@ Sube los 4 archivos de **`store\screenshots\`** en este orden:
 2. `02_modo_fondo_bonito.png`
 3. `03_pin_y_ocr_offline.png`
 4. `04_ocr_ia_offline.png`
+
+### Store trailer (`es` — 1920×1080, 18s MP4)
+Sube **`store\trailer\FizzShot_Trailer_ES.mp4`** en la sección **Trailers** (como miniatura puedes usar `01_captura_y_anotaciones.png`).
 
 ---
 

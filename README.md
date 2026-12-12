@@ -1,10 +1,10 @@
-# ClearShot
+# FizzShot — Screenshot & OCR
 
-Capturador de pantalla para Windows estilo Lightshot, **sin pérdida de calidad**. Captura a la resolución física real de tu pantalla, anota la imagen y la copia o guarda en PNG, todo con atajos de teclado y desde la bandeja del sistema.
+[![Get it from Microsoft](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/search?query=FizzShot)
 
-<!-- Agrega aquí una captura de pantalla:
-![ClearShot](docs/captura.png)
--->
+Capturador de pantalla para Windows **100% sin pérdida de calidad (Lossless PNG)** con anotaciones instantáneas, pixelado seguro, **Pin en pantalla** (`F`), **OCR IA offline** (`O`) y **Modo Fondo Bonito** (`B`). Captura a la resolución física real de tu pantalla (`Per-Monitor V2`), con **0% de uso de CPU en reposo** y privacidad total sin nube.
+
+![FizzShot — Captura y Anotaciones](store/screenshots/01_captura_y_anotaciones.png)
 
 ## Características
 

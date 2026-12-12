@@ -31,8 +31,8 @@ try:
                                 Signal as pyqtSignal)
     from PySide6.QtGui import (QAction, QColor, QConicalGradient, QCursor,
                                QDesktopServices, QFont, QFontMetrics, QGuiApplication,
-                               QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-                               QPen, QPixmap, QPolygonF)
+                               QIcon, QImage, QKeySequence, QLinearGradient, QPainter,
+                               QPainterPath, QPen, QPixmap, QPolygonF, QShortcut)
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup,
                                    QColorDialog, QDialog, QFileDialog, QFrame,
                                    QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -46,8 +46,8 @@ except ImportError:
                               QStandardPaths, Qt, QTimer, QUrl, pyqtSignal)
     from PyQt6.QtGui import (QAction, QColor, QConicalGradient, QCursor,
                              QDesktopServices, QFont, QFontMetrics, QGuiApplication,
-                             QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-                             QPen, QPixmap, QPolygonF)
+                             QIcon, QImage, QKeySequence, QLinearGradient, QPainter,
+                             QPainterPath, QPen, QPixmap, QPolygonF, QShortcut)
     from PyQt6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup,
                                  QColorDialog, QDialog, QFileDialog, QFrame,
                                  QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -56,6 +56,8 @@ except ImportError:
                                  QVBoxLayout, QWidget)
 
 APP_NAME = "FizzShot"
+STORE_PRODUCT_ID = ""  # Pega aquí tu Store ID de 12 caracteres desde Partner Center (ej: "9NXXXXXXXXXX")
+REVIEW_TRIGGER_COUNT = 15  # Capturas exitosas antes de mostrar el aviso único de reseña
 ACCENT = "#7C4DFF"
 PALETTE = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c2e0",
            "#1e90ff", "#af52de", "#ffffff", "#000000"]
@@ -582,7 +584,7 @@ def _pen(color, width, cap=Qt.PenCapStyle.RoundCap) -> QPen:
     return pen
 
 
-def _draw_mosaic(p: QPainter, a: dict, img: QImage, dpr: float):
+def _draw_mosaic(p: QPainter, a: dict, img: QImage, dpr: float, fast: bool = False):
     r = QRectF(a["p1"], a["p2"]).normalized()
     src = QRect(math.floor(r.x() * dpr), math.floor(r.y() * dpr),
                 math.ceil(r.width() * dpr), math.ceil(r.height() * dpr))
@@ -591,15 +593,17 @@ def _draw_mosaic(p: QPainter, a: dict, img: QImage, dpr: float):
         return
     block = max(6, round(9 * dpr))
     # El pixelado se calcula una sola vez por zona y se reutiliza en cada repintado
-    key = (src.x(), src.y(), src.width(), src.height(), block)
+    key = (src.x(), src.y(), src.width(), src.height(), block, fast)
     cached = a.get("_mosaic")
     if cached is not None and cached[0] == key:
         big = cached[1]
     else:
         sub = img.copy(src)
+        down_mode = (Qt.TransformationMode.FastTransformation if fast
+                     else Qt.TransformationMode.SmoothTransformation)
         small = sub.scaled(max(1, src.width() // block), max(1, src.height() // block),
                            Qt.AspectRatioMode.IgnoreAspectRatio,
-                           Qt.TransformationMode.SmoothTransformation)
+                           down_mode)
         big = small.scaled(src.width(), src.height(),
                            Qt.AspectRatioMode.IgnoreAspectRatio,
                            Qt.TransformationMode.FastTransformation)
@@ -621,14 +625,14 @@ def _poly(a: dict) -> QPolygonF:
     return poly
 
 
-def draw_annotation(p: QPainter, a: dict, img: QImage, dpr: float):
+def draw_annotation(p: QPainter, a: dict, img: QImage, dpr: float, fast: bool = False):
     """Dibuja una anotación. Las coordenadas son lógicas (como el overlay)."""
     t = a["tool"]
     w = a.get("width", 3)
     p.save()
     try:
         if t == "mosaic":
-            _draw_mosaic(p, a, img, dpr)
+            _draw_mosaic(p, a, img, dpr, fast=fast)
         elif t == "text":
             f = _font(a["size"], bold=True)
             p.setFont(f)
@@ -844,14 +848,8 @@ def apply_beautifier(img: QImage, dpr: float, base_color: str = ACCENT) -> QImag
     return out
 
 
-def copy_image_lossless(img: QImage) -> bool:
-    """Copia la imagen al portapapeles en calidad 100% sin pérdida:
-    en Windows escribe el formato nativo 'PNG' (usado por WhatsApp, Discord, Chrome,
-    Edge, Office y Figma) junto con CF_DIB de 32 bits sin comprimir para apps clásicas."""
-    if img.isNull():
-        return False
-
-    # Normalizar a RGB opaco (sin premultiplicación alfa que genere halos en apps externas)
+def _prepare_clipboard_payloads(img: QImage) -> tuple[QImage, bytes, bytes]:
+    """Prepara en cualquier hilo (sin bloquear la UI) el PNG lossless rápido y el CF_DIB."""
     clean = img.convertToFormat(QImage.Format.Format_RGB32)
     clean.setDevicePixelRatio(1.0)
     if clean.dotsPerMeterX() <= 0:
@@ -860,14 +858,33 @@ def copy_image_lossless(img: QImage) -> bool:
 
     buf = QBuffer()
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    clean.save(buf, "PNG", 6)  # PNG es 100% lossless en cualquier nivel de compresión
+    # En Qt, PNG quality=80 usa zlib nivel rápido (~4x más rápido que 6, 100% lossless)
+    clean.save(buf, "PNG", 80)
     png_bytes = bytes(buf.data())
     buf.close()
 
+    dib_bytes = b""
+    if sys.platform == "win32":
+        import struct
+        w, h = clean.width(), clean.height()
+        bpl = clean.bytesPerLine()
+        row_bytes = w * 4
+        src = memoryview(clean.constBits())
+        rows = [bytes(src[y * bpl:y * bpl + row_bytes]) for y in range(h - 1, -1, -1)]
+        dib_hdr = struct.pack(
+            "<IiiHHIIiiII",
+            40, w, h, 1, 32, 0, row_bytes * h,
+            clean.dotsPerMeterX(), clean.dotsPerMeterY(), 0, 0
+        )
+        dib_bytes = dib_hdr + b"".join(rows)
+    return clean, png_bytes, dib_bytes
+
+
+def _write_clipboard_payloads(clean: QImage, png_bytes: bytes, dib_bytes: bytes) -> bool:
+    """Escribe los payloads ya codificados en el portapapeles (hilo UI, < 2 ms)."""
     if sys.platform == "win32" and png_bytes:
         try:
             import ctypes
-            import struct
             import time
 
             u32 = ctypes.windll.user32
@@ -908,31 +925,18 @@ def copy_image_lossless(img: QImage) -> bool:
                     return False
                 return True
 
-            # Construir CF_DIB (BITMAPINFOHEADER 40 bytes + píxeles BGRA bottom-up sin compresión)
-            w, h = clean.width(), clean.height()
-            bpl = clean.bytesPerLine()
-            row_bytes = w * 4
-            src = memoryview(clean.constBits())
-            rows = [bytes(src[y * bpl:y * bpl + row_bytes]) for y in range(h - 1, -1, -1)]
-            dib_hdr = struct.pack(
-                "<IiiHHIIiiII",
-                40, w, h, 1, 32, 0, row_bytes * h,
-                clean.dotsPerMeterX(), clean.dotsPerMeterY(), 0, 0
-            )
-            dib_bytes = dib_hdr + b"".join(rows)
-
             cf_png = u32.RegisterClipboardFormatW("PNG")
             opened = False
             for _ in range(4):
                 if u32.OpenClipboard(None):
                     opened = True
                     break
-                time.sleep(0.025)
+                time.sleep(0.02)
             if opened:
                 try:
                     u32.EmptyClipboard()
                     ok_png = _put_global(cf_png, png_bytes) if cf_png else False
-                    ok_dib = _put_global(CF_DIB, dib_bytes)
+                    ok_dib = _put_global(CF_DIB, dib_bytes) if dib_bytes else False
                     if ok_png or ok_dib:
                         return True
                 finally:
@@ -947,6 +951,16 @@ def copy_image_lossless(img: QImage) -> bool:
     mime.setImageData(clean)
     QApplication.clipboard().setMimeData(mime)
     return True
+
+
+def copy_image_lossless(img: QImage) -> bool:
+    """Copia la imagen al portapapeles en calidad 100% sin pérdida:
+    en Windows escribe el formato nativo 'PNG' (usado por WhatsApp, Discord, Chrome,
+    Edge, Office y Figma) junto con CF_DIB de 32 bits sin comprimir para apps clásicas."""
+    if img.isNull():
+        return False
+    clean, png_bytes, dib_bytes = _prepare_clipboard_payloads(img)
+    return _write_clipboard_payloads(clean, png_bytes, dib_bytes)
 
 
 _OCR_PS = r"""
@@ -997,7 +1011,15 @@ def _get_rapid_ocr():
             import logging
             logging.getLogger("RapidOCR").setLevel(logging.ERROR)
             from rapidocr import RapidOCR
-            _rapid_ocr = RapidOCR()
+            threads = max(1, min(4, (os.cpu_count() or 4) // 2))
+            try:
+                _rapid_ocr = RapidOCR(params={
+                    "Global.use_cls": False,
+                    "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                })
+            except Exception:
+                _rapid_ocr = RapidOCR()
             return _rapid_ocr
         except Exception:
             _rapid_ocr_failed = True
@@ -1059,13 +1081,20 @@ def run_rapid_ocr(img: QImage) -> str | None:
         import numpy as np
 
         work = img
+        max_side = max(work.width(), work.height())
         # Si el recorte es pequeño (ej. una sola línea, botón o URL), escalar 2x ayuda a detectar mejor
         if work.width() < 320 or work.height() < 80:
-            scale = min(2.5, 1600.0 / max(1, max(work.width(), work.height())))
+            scale = min(2.5, 1600.0 / max(1, max_side))
             if scale > 1.1:
                 work = work.scaled(round(work.width() * scale), round(work.height() * scale),
                                    Qt.AspectRatioMode.KeepAspectRatio,
                                    Qt.TransformationMode.SmoothTransformation)
+        elif max_side > 2000:
+            # Limitar capturas gigantes para evitar que la inferencia ONNX en CPU se arrastre
+            scale = 2000.0 / max_side
+            work = work.scaled(round(work.width() * scale), round(work.height() * scale),
+                               Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
         # Margen limpio usando el color del borde para no recortar letras pegadas a la esquina
         pad = 24
         padded = QImage(work.width() + pad * 2, work.height() + pad * 2,
@@ -1103,23 +1132,34 @@ def run_windows_ocr(img: QImage) -> str:
     bpl = gray.bytesPerLine()
     w, h = gray.width(), gray.height()
     raw = bytes(gray.constBits())
-    samples = [raw[y * bpl + x] for y in range(0, h, 2) for x in range(0, w, 2)]
-    mean_luma = sum(samples) / max(1, len(samples))
+    # Muestreo rápido por histograma + bytes.translate en C (evita bucles Python que bloquean el GIL)
+    step = max(1, len(raw) // 8192)
+    sample_bytes = raw[::step]
+    hist = [sample_bytes.count(i) for i in range(256)]
+    total = max(1, len(sample_bytes))
+    mean_luma = sum(i * c for i, c in enumerate(hist)) / total
     invert = mean_luma < 128
-    samples.sort()
-    lo = samples[max(0, int(len(samples) * 0.02))] if samples else 0
-    hi = samples[min(len(samples) - 1, int(len(samples) * 0.98))] if samples else 255
+    lo_target, hi_target = int(total * 0.02), int(total * 0.98)
+    acc, lo, hi = 0, 0, 255
+    for i, c in enumerate(hist):
+        acc += c
+        if acc >= lo_target:
+            lo = i
+            break
+    acc = 0
+    for i, c in enumerate(hist):
+        acc += c
+        if acc >= hi_target:
+            hi = i
+            break
     span = max(1, hi - lo)
     base_lo = (255 - hi) if invert else lo
     lut = bytes(
         max(0, min(255, round((((255 - v) if invert else v) - base_lo) * 255.0 / span)))
         for v in range(256)
     )
-    out_gray = QImage(w, h, QImage.Format.Format_Grayscale8)
-    for y in range(h):
-        src_row = raw[y * bpl:y * bpl + w]
-        dst_ptr = out_gray.scanLine(y)
-        dst_ptr[:w] = bytes(lut[b] for b in src_row)
+    translated = raw.translate(lut)
+    out_gray = QImage(translated, w, h, bpl, QImage.Format.Format_Grayscale8).copy()
 
     pad = 40
     padded = QImage(w + pad * 2, h + pad * 2, QImage.Format.Format_RGB32)
@@ -1131,7 +1171,7 @@ def run_windows_ocr(img: QImage) -> str:
     tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
     tmp.close()
     try:
-        padded.save(tmp.name, "PNG")
+        padded.save(tmp.name, "PNG", 80)
         env = os.environ.copy()
         env["CS_OCR_IMG"] = tmp.name
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1167,6 +1207,8 @@ class PinnedWindow(QWidget):
     - Permite dejarla con borde fino (1.5 px) de cualquier color de la paleta o SIN BORDE."""
     closed = pyqtSignal(object)
     saved = pyqtSignal(str)
+    copy_requested = pyqtSignal(QImage, bool)
+    save_requested = pyqtSignal(QImage, str, bool)
     message = pyqtSignal(str)
     ocr_requested = pyqtSignal(QImage)
 
@@ -1187,6 +1229,8 @@ class PinnedWindow(QWidget):
         self._drag_start_geom = QRect()
         self._hover = False
         self._dots_hover = False
+        self._cur_cursor: Qt.CursorShape | None = None
+        self._cached_dots_rect: QRectF | None = None
         self._badge = ""
         self._badge_timer = QTimer(self)
         self._badge_timer.setSingleShot(True)
@@ -1200,26 +1244,39 @@ class PinnedWindow(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setGeometry(pos.x() - self.PAD, pos.y() - self.PAD,
                          self.img_w + self.PAD * 2, self.img_h + self.PAD * 2)
+        self._refresh_dots_rect()
 
     def _img_rect(self) -> QRect:
         return QRect(self.PAD, self.PAD, self.img_w, self.img_h)
 
-    def _dots_rect(self) -> QRectF:
-        """Ubica el botón de 3 puntitos (⋯) AFUERA de la imagen, moviéndose
-        arriba, abajo, izquierda o derecha según en qué parte de la pantalla esté."""
+    def _refresh_dots_rect(self):
+        """Recalcula el botón de 3 puntitos (⋯) solo al mover/redimensionar la ventana."""
         ir = self._img_rect()
         bw, bh = 24, 18
         scr = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
         sg = scr.geometry() if scr else QRect(0, 0, 1920, 1080)
         g = self.geometry()
-        # Si hay espacio arriba, va arriba a la derecha (afuera); si está pegado arriba, va abajo
         if g.top() + ir.top() - bh - 6 >= sg.top() + 8:
-            return QRectF(ir.right() - bw + 1, ir.top() - bh - 5, bw, bh)
-        if g.top() + ir.bottom() + bh + 6 <= sg.bottom() - 8:
-            return QRectF(ir.right() - bw + 1, ir.bottom() + 5, bw, bh)
-        if g.left() + ir.right() + bw + 6 <= sg.right() - 8:
-            return QRectF(ir.right() + 5, ir.top(), bw, bh)
-        return QRectF(ir.left() - bw - 5, ir.top(), bw, bh)
+            self._cached_dots_rect = QRectF(ir.right() - bw + 1, ir.top() - bh - 5, bw, bh)
+        elif g.top() + ir.bottom() + bh + 6 <= sg.bottom() - 8:
+            self._cached_dots_rect = QRectF(ir.right() - bw + 1, ir.bottom() + 5, bw, bh)
+        elif g.left() + ir.right() + bw + 6 <= sg.right() - 8:
+            self._cached_dots_rect = QRectF(ir.right() + 5, ir.top(), bw, bh)
+        else:
+            self._cached_dots_rect = QRectF(ir.left() - bw - 5, ir.top(), bw, bh)
+
+    def _dots_rect(self) -> QRectF:
+        if self._cached_dots_rect is None:
+            self._refresh_dots_rect()
+        return self._cached_dots_rect
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self._refresh_dots_rect()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._refresh_dots_rect()
 
     def _handle_points(self) -> dict[str, tuple[float, float]]:
         ir = self._img_rect()
@@ -1270,19 +1327,16 @@ class PinnedWindow(QWidget):
         self._flash(f"{round(self.opac * 100)}%")
 
     def copy_img(self):
-        copy_image_lossless(self.raw_img)
         self._flash("Copiada")
+        self.copy_requested.emit(self.raw_img, False)
 
     def save_img(self):
         folder = get_save_dir()
         try:
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"captura_{datetime.now():%Y-%m-%d_%H-%M-%S}.png"
-            if self.raw_img.save(str(path), "PNG"):
-                self._flash("Guardada")
-                self.saved.emit(str(path))
-            else:
-                self.message.emit("No se pudo guardar la captura fijada")
+            self._flash("Guardada")
+            self.save_requested.emit(self.raw_img, str(path), False)
         except OSError:
             self.message.emit("No se pudo acceder a la carpeta de capturas")
 
@@ -1297,8 +1351,10 @@ class PinnedWindow(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
+        is_resizing = bool(self._drag_mode and self._drag_mode != "move")
         is_scaled = (self.img_w != self.base_w) or (self.img_h != self.base_h)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, is_scaled)
+        # Durante redimensionado activo usar escalado rápido; al soltar se suaviza en alta calidad
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, is_scaled and not is_resizing)
         ir = QRectF(self._img_rect())
         p.drawImage(ir, self.raw_img)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -1411,22 +1467,23 @@ class PinnedWindow(QWidget):
             self._dots_hover = dots_hov
             self.update()
         if dots_hov:
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            cur = Qt.CursorShape.PointingHandCursor
         else:
             h = self._hit_handle(pos)
             if h:
-                self.setCursor(HANDLE_CURSORS[h])
+                cur = HANDLE_CURSORS[h]
             elif QRectF(self._img_rect()).contains(pos):
-                self.setCursor(Qt.CursorShape.SizeAllCursor)
+                cur = Qt.CursorShape.SizeAllCursor
             else:
-                self.setCursor(Qt.CursorShape.ArrowCursor)
+                cur = Qt.CursorShape.ArrowCursor
+        if cur != self._cur_cursor:
+            self._cur_cursor = cur
+            self.setCursor(cur)
 
     def mouseReleaseEvent(self, _):
-        if self._drag_mode == "move":
+        if self._drag_mode is not None:
             self._drag_mode = None
             self.update()
-        else:
-            self._drag_mode = None
 
     def mouseDoubleClickEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and QRectF(self._img_rect()).contains(e.position()):
@@ -1492,6 +1549,8 @@ class Overlay(QWidget):
     closed = pyqtSignal()
     message = pyqtSignal(str)
     saved = pyqtSignal(str)   # emitida con la ruta completa al guardar con éxito
+    copy_requested = pyqtSignal(QImage, bool)  # (img, notify)
+    save_requested = pyqtSignal(QImage, str, bool)  # (img, path, also_copy)
     pinned = pyqtSignal(QImage, QPoint, float, str)
     ocr_requested = pyqtSignal(QImage)
     dialog_active = pyqtSignal(bool)
@@ -1538,27 +1597,31 @@ class Overlay(QWidget):
         self.text_color = "#ffffff"
         self._closing = False
         self._exit_hover = False
+        self._cur_cursor: Qt.CursorShape | None = Qt.CursorShape.CrossCursor
+        self._top_bar_hidden = False
+        self._top_bar_guard = QRect()
+        self._move_offset = QPointF(0.0, 0.0)
         self.mouse = QPointF(QCursor.pos() - screen.geometry().topLeft())
         # El overlay pinta todos sus píxeles: Qt no necesita borrar el fondo antes
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         self._build_toolbar()
         self._width_dirty = False
-        QApplication.instance().installEventFilter(self)
+        # QShortcut en C++ en vez de installEventFilter en QApplication (evita pasar
+        # miles de eventos por segundo por Python).
+        self._esc_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._esc_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._esc_shortcut.activated.connect(self._on_escape_shortcut)
 
-    def eventFilter(self, obj, ev):
-        """Filtro de aplicación: garantiza que Esc funcione aunque el foco esté
-        en cualquier botón, slider o sub-widget del overlay."""
-        if not self._closing and ev.type() == QEvent.Type.KeyPress:
-            if ev.key() == Qt.Key.Key_Escape:
-                if self.text_edit is not None and self.text_edit.isVisible():
-                    was_empty = not self.text_edit.text().strip()
-                    self.text_edit.clear()
-                    self._on_text_escaped(was_empty)
-                else:
-                    self.cancel()
-                return True
-        return False
+    def _on_escape_shortcut(self):
+        if self._closing:
+            return
+        if self.text_edit is not None and self.text_edit.isVisible():
+            was_empty = not self.text_edit.text().strip()
+            self.text_edit.clear()
+            self._on_text_escaped(was_empty)
+        else:
+            self.cancel()
 
     # ---------- UI ----------
     def _tbtn(self, icon_key: str, tip: str, checkable=False) -> QToolButton:
@@ -1683,6 +1746,7 @@ class Overlay(QWidget):
         self.top_exit_btn.clicked.connect(self.cancel)
         tb_lay.addWidget(self.top_exit_btn)
         self.top_bar.adjustSize()
+        self._init_top_bar_geom()
         self._place_top_bar()
 
         # ---- fila 2: colores y grosor (se oculta con la herramienta Área)
@@ -1772,9 +1836,19 @@ class Overlay(QWidget):
         self.undo_btn.setEnabled(bool(self.annots))
         self.redo_btn.setEnabled(bool(self.redo_stack))
 
-    def _annots_changed(self):
-        """Llamar cada vez que cambia la lista de anotaciones terminadas."""
-        self._layer = None
+    def _annots_changed(self, appended: dict | None = None):
+        """Llamar cada vez que cambia la lista de anotaciones terminadas.
+        Si se pasa `appended` y la capa ya existe, pinta incrementalmente solo esa
+        anotación sin recrear la imagen completa de pantalla."""
+        if appended is not None and self._layer is not None:
+            q = QPainter(self._layer)
+            q.setRenderHints(QPainter.RenderHint.Antialiasing |
+                             QPainter.RenderHint.TextAntialiasing |
+                             QPainter.RenderHint.SmoothPixmapTransform)
+            draw_annotation(q, appended, self.img, self.dpr)
+            q.end()
+        else:
+            self._layer = None
         self._refresh_undo()
 
     # ---------- estado: herramienta / color / grosor ----------
@@ -1928,11 +2002,22 @@ class Overlay(QWidget):
         self.settings_requested.emit(action)
         self.cancel()
 
-    def _place_top_bar(self):
+    def _init_top_bar_geom(self):
         self.top_bar.adjustSize()
         tw, th = self.top_bar.width(), self.top_bar.height()
-        self.top_bar.move((self.width() - tw) // 2, 22)
-        if self.sel and self.sel.intersects(self.top_bar.geometry().adjusted(-8, -8, 8, 8)):
+        x = (self.width() - tw) // 2
+        self.top_bar.move(x, 22)
+        self._top_bar_guard = QRect(x - 8, 14, tw + 16, th + 16)
+        self._top_bar_hidden = False
+        self.top_bar.show()
+        self.top_bar.raise_()
+
+    def _place_top_bar(self):
+        should_hide = bool(self.sel and self.sel.intersects(self._top_bar_guard))
+        if should_hide == self._top_bar_hidden:
+            return
+        self._top_bar_hidden = should_hide
+        if should_hide:
             self.top_bar.hide()
         else:
             self.top_bar.show()
@@ -1985,7 +2070,9 @@ class Overlay(QWidget):
             elif self.tool == "text":
                 # fuera del área: cursor de texto para coherencia
                 cur = Qt.CursorShape.IBeamCursor
-        self.setCursor(cur)
+        if cur != self._cur_cursor:
+            self._cur_cursor = cur
+            self.setCursor(cur)
 
     # ---------- dibujo ----------
     def _annot_layer(self) -> QImage:
@@ -2065,9 +2152,9 @@ class Overlay(QWidget):
             p.drawImage(QRectF(s), self.img, src)
             # Sin clip: las anotaciones pueden extenderse fuera del área seleccionada
             if self.annots:
-                p.drawImage(QPointF(0, 0), self._annot_layer())
+                p.drawImage(self._move_offset, self._annot_layer())
             if self.cur:
-                draw_annotation(p, self.cur, self.img, self.dpr)
+                draw_annotation(p, self.cur, self.img, self.dpr, fast=True)
 
             if not self.border_color:
                 dash = QPen(QColor(255, 255, 255, 95), 1.0, Qt.PenStyle.DashLine)
@@ -2184,11 +2271,12 @@ class Overlay(QWidget):
         e.hide()
         e.deleteLater()
         if txt:
-            self.annots.append({"tool": "text", "color": self.text_color,
-                                "pos": self.text_pos, "text": txt,
-                                "size": self.text_size})
+            a = {"tool": "text", "color": self.text_color,
+                 "pos": self.text_pos, "text": txt,
+                 "size": self.text_size}
+            self.annots.append(a)
             self.redo_stack.clear()
-            self._annots_changed()
+            self._annots_changed(appended=a)
         self.setFocus()
         self.update()
 
@@ -2233,10 +2321,11 @@ class Overlay(QWidget):
                     self._start_text(pos)
                 elif self.tool == "step":
                     n = sum(1 for a in self.annots if a["tool"] == "step") + 1
-                    self.annots.append({"tool": "step", "color": self.pen_color,
-                                        "width": self.pen_w, "pos": pos, "n": n})
+                    a = {"tool": "step", "color": self.pen_color,
+                         "width": self.pen_w, "pos": pos, "n": n}
+                    self.annots.append(a)
                     self.redo_stack.clear()
-                    self._annots_changed()
+                    self._annots_changed(appended=a)
                 elif self.tool in ("pen", "marker"):
                     self.cur = {"tool": self.tool, "color": self.pen_color,
                                 "width": self.pen_w, "points": [pos]}
@@ -2300,11 +2389,10 @@ class Overlay(QWidget):
                 dx, dy = ip.x() - d["origin"].x(), ip.y() - d["origin"].y()
                 nx = min(max(o.left() + dx, 0), self.width() - o.width())
                 ny = min(max(o.top() + dy, 0), self.height() - o.height())
-                step_dx = nx - self.sel.left()
-                step_dy = ny - self.sel.top()
                 self.sel = QRect(nx, ny, o.width(), o.height())
-                if (step_dx or step_dy) and self.annots:
-                    self._shift_annots(step_dx, step_dy)
+                # Desplazamiento visual instantáneo sin reconstruir _annot_layer en cada píxel
+                if self.annots:
+                    self._move_offset = QPointF(nx - o.left(), ny - o.top())
             elif d["mode"] == "resize":
                 o, h = d["rect"], d["handle"]
                 dx, dy = ip.x() - d["origin"].x(), ip.y() - d["origin"].y()
@@ -2372,10 +2460,13 @@ class Overlay(QWidget):
             if keep:
                 self.annots.append(a)
                 self.redo_stack.clear()
-                self._annots_changed()
+                self._annots_changed(appended=a)
         elif self.drag:
             mode = self.drag["mode"]
             self.drag = None
+            if mode == "move" and not self._move_offset.isNull():
+                self._shift_annots(self._move_offset.x(), self._move_offset.y())
+                self._move_offset = QPointF(0.0, 0.0)
             if mode == "new" and not (self.sel and self.sel.width() > 3
                                       and self.sel.height() > 3):
                 self.sel = None
@@ -2471,24 +2562,23 @@ class Overlay(QWidget):
             return
         gpos = self.mapToGlobal(self.sel.topLeft())
         bcol = self.border_color or ""
-        self.pinned.emit(img, gpos, self.dpr, bcol)
         self.cancel()
+        self.pinned.emit(img, gpos, self.dpr, bcol)
 
     def ocr_capture(self):
         """Extrae el texto de la captura con OCR nativo y lo copia al portapapeles."""
         img = self.render_result(beautify=False)
         if img is None:
             return
-        self.ocr_requested.emit(img)
         self.cancel()
+        self.ocr_requested.emit(img)
 
     def copy(self):
         img = self.render_result()
         if img is None:
             return
-        copy_image_lossless(img)  # PNG sin pérdida + CF_DIB 32-bit
-        self.message.emit("Captura copiada al portapapeles (sin pérdida)")
         self.cancel()
+        self.copy_requested.emit(img, True)
 
     def save(self):
         """Guarda SIEMPRE en la carpeta configurada, sin preguntar."""
@@ -2513,30 +2603,27 @@ class Overlay(QWidget):
                 self.message.emit("No se pudo crear la carpeta elegida")
                 return
         path = folder / f"captura_{datetime.now():%Y-%m-%d_%H-%M-%S}.png"
-        if img.save(str(path), "PNG"):  # PNG = sin pérdida
-            self.saved.emit(str(path))
-            self.cancel()
-        else:
-            self.message.emit("No se pudo guardar la captura")
+        self.cancel()
+        self.save_requested.emit(img, str(path), False)
 
     def save_and_copy(self):
         """Guarda en la carpeta configurada Y copia al portapapeles. (Ctrl+Shift+C)"""
         img = self.render_result()
         if img is None:
             return
-        # Copiar primero (siempre funciona, independiente del guardado)
-        copy_image_lossless(img)
         folder = get_save_dir()
+        path_str = ""
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            path = folder / f"captura_{datetime.now():%Y-%m-%d_%H-%M-%S}.png"
-            if img.save(str(path), "PNG"):
-                self.saved.emit(str(path))
-            else:
-                self.message.emit("Copiada al portapapeles (no se pudo guardar)")
+            path_str = str(folder / f"captura_{datetime.now():%Y-%m-%d_%H-%M-%S}.png")
         except OSError:
-            self.message.emit("Copiada al portapapeles (error al acceder a la carpeta)")
+            pass
         self.cancel()
+        if path_str:
+            self.save_requested.emit(img, path_str, True)
+        else:
+            self.copy_requested.emit(img, False)
+            self.message.emit("Copiada al portapapeles (error al acceder a la carpeta)")
 
     def save_as(self):
         """Extra (Ctrl+Shift+S): elegir nombre/carpeta/formato solo esta vez."""
@@ -2559,7 +2646,8 @@ class Overlay(QWidget):
             ext = ".jpg" if "JPEG" in flt else ".bmp" if "BMP" in flt else ".png"
             fn += ext
         fmt = {".png": "PNG", ".jpg": "JPG", ".jpeg": "JPG", ".bmp": "BMP"}[ext]
-        ok = img.save(fn, fmt, 100) if fmt == "JPG" else img.save(fn, fmt)
+        ok = img.save(fn, fmt, 100) if fmt == "JPG" else (
+            img.save(fn, fmt, 80) if fmt == "PNG" else img.save(fn, fmt))
         if ok:
             self.saved.emit(str(fn))
             self.cancel()
@@ -2574,10 +2662,6 @@ class Overlay(QWidget):
         if self._closing:
             return
         self._closing = True
-        try:
-            QApplication.instance().removeEventFilter(self)
-        except Exception:
-            pass
         if self._width_dirty:
             cfg().setValue("width", self.pen_w)
         self.hide()
@@ -2598,6 +2682,8 @@ class WinHotkeys(QAbstractNativeEventFilter):
     WM_HOTKEY = 0x0312
     WM_POWERBROADCAST = 0x0218
     WM_DISPLAYCHANGE = 0x007E
+    PBT_APMRESUMESUSPEND = 0x0007
+    PBT_APMRESUMEAUTOMATIC = 0x0012
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x4000
 
     def __init__(self, callback, on_resume=None):
@@ -2617,6 +2703,11 @@ class WinHotkeys(QAbstractNativeEventFilter):
         self._user32.RegisterWindowMessageW.restype = wintypes.UINT
         self._taskbar_msg = self._user32.RegisterWindowMessageW("TaskbarCreated")
         self._MSG = wintypes.MSG
+        self._msg_offset = wintypes.MSG.message.offset
+        self._c_uint = ctypes.c_uint
+        self._watched_msgs = {self.WM_HOTKEY, self.WM_POWERBROADCAST, self.WM_DISPLAYCHANGE}
+        if self._taskbar_msg:
+            self._watched_msgs.add(self._taskbar_msg)
         self._default_cb = callback
         self._on_resume = on_resume
         self._callbacks: dict[int, object] = {}
@@ -2652,18 +2743,25 @@ class WinHotkeys(QAbstractNativeEventFilter):
     def nativeEventFilter(self, event_type, message):
         # En PySide6, message es shiboken6.VoidPtr con Size=0 (bool(message) es False),
         # por lo que debemos verificar int(message) != 0 en vez de bool(message).
-        addr = int(message) if message is not None else 0
-        if addr and bytes(event_type) in (b"windows_dispatcher_MSG", b"windows_generic_MSG"):
-            msg = self._MSG.from_address(addr)
-            m = msg.message
-            if m == self.WM_HOTKEY and msg.wParam in self._callbacks:
-                cb = self._callbacks[msg.wParam]
-                QTimer.singleShot(0, cb)
-                return True, 0
-            elif m in (self.WM_POWERBROADCAST, self.WM_DISPLAYCHANGE) or (
-                    self._taskbar_msg and m == self._taskbar_msg):
-                if self._on_resume:
-                    QTimer.singleShot(800, self._on_resume)
+        # Camino rápido: leer solo el uint `message` (4 bytes) sin construir MSG completo.
+        if message is not None:
+            addr = int(message)
+            if addr:
+                m = self._c_uint.from_address(addr + self._msg_offset).value
+                if m in self._watched_msgs:
+                    if m == self.WM_HOTKEY:
+                        msg = self._MSG.from_address(addr)
+                        cb = self._callbacks.get(msg.wParam)
+                        if cb is not None:
+                            QTimer.singleShot(0, cb)
+                            return True, 0
+                    elif self._on_resume:
+                        if m == self.WM_POWERBROADCAST:
+                            msg = self._MSG.from_address(addr)
+                            if msg.wParam not in (self.PBT_APMRESUMESUSPEND,
+                                                  self.PBT_APMRESUMEAUTOMATIC):
+                                return False, 0
+                        QTimer.singleShot(800, self._on_resume)
         return False, 0
 
 
@@ -3585,9 +3683,88 @@ class OcrResultDialog(QDialog):
 
 
 # ============================================================ aplicación
+class ReviewDialog(QDialog):
+    """Aviso discreto y único (se muestra solo una vez tras N capturas exitosas)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{APP_NAME} — Tu opinión")
+        self.setWindowIcon(make_icon())
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        self.setFixedWidth(440)
+        self.setStyleSheet(
+            f"QDialog {{ background:#161820; color:#e8e8ee; font-family:'Segoe UI'; }}"
+            f"QLabel {{ color:#e8e8ee; }}"
+            f"QPushButton {{ background:#262a38; color:#e8e8ee; border:1px solid #3c4257; "
+            f"border-radius:8px; padding:8px 14px; font-weight:600; }}"
+            f"QPushButton:hover {{ background:#343a4d; }}"
+            f"QPushButton#yes {{ background:{ACCENT}; border:none; color:white; }}"
+            f"QPushButton#yes:hover {{ background:#9170ff; }}"
+            f"QPushButton#never {{ background:transparent; border:none; color:#94a3b8; font-weight:400; }}"
+            f"QPushButton#never:hover {{ color:#e2e8f0; text-decoration:underline; }}"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 18)
+        root.setSpacing(14)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        ico = QLabel()
+        ico.setPixmap(draw_icon(40))
+        ico.setFixedSize(40, 40)
+        hdr.addWidget(ico)
+        t = QLabel(f"¿Te está sirviendo {APP_NAME}?")
+        ft = QFont("Segoe UI", 13)
+        ft.setBold(True)
+        t.setFont(ft)
+        hdr.addWidget(t, 1)
+        root.addLayout(hdr)
+
+        msg = QLabel(
+            f"Si {APP_NAME} te ahorra tiempo en tu día a día, dejarnos una calificación "
+            f"en la Microsoft Store ayuda muchísimo a que más personas lo descubran.\n\n"
+            f"Este aviso solo aparece una vez."
+        )
+        msg.setWordWrap(True)
+        msg.setStyleSheet("color:#cbd5e1; font-size:12px; line-height:1.4;")
+        root.addWidget(msg)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        b_yes = QPushButton("★  Sí, calificar")
+        b_yes.setObjectName("yes")
+        b_yes.setCursor(Qt.CursorShape.PointingHandCursor)
+        b_yes.clicked.connect(self._open_store_review)
+
+        b_no = QPushButton("No, gracias")
+        b_no.setCursor(Qt.CursorShape.PointingHandCursor)
+        b_no.clicked.connect(self.reject)
+
+        b_never = QPushButton("No volver a mostrar")
+        b_never.setObjectName("never")
+        b_never.setCursor(Qt.CursorShape.PointingHandCursor)
+        b_never.clicked.connect(self.reject)
+
+        btns.addWidget(b_yes)
+        btns.addWidget(b_no)
+        btns.addStretch(1)
+        btns.addWidget(b_never)
+        root.addLayout(btns)
+
+    def _open_store_review(self):
+        url = (f"ms-windows-store://review/?ProductId={STORE_PRODUCT_ID}"
+               if STORE_PRODUCT_ID else
+               f"ms-windows-store://search/?query={APP_NAME}")
+        QDesktopServices.openUrl(QUrl(url))
+        self.accept()
+
+
 class App(QObject):
     hotkey = pyqtSignal()
     ocr_done = pyqtSignal(str)
+    _clip_ready = pyqtSignal(object, bytes, bytes, bool)
+    _save_done = pyqtSignal(str, bool, bool)
 
     def __init__(self, is_startup: bool = False):
         super().__init__()
@@ -3598,7 +3775,10 @@ class App(QObject):
         self._tutorial_dlg: TutorialDialog | None = None
         self._hotkey_dlg: HotkeyDialog | None = None
         self._ocr_dlg: OcrResultDialog | None = None
+        self._review_dlg: ReviewDialog | None = None
         self.ocr_done.connect(self._on_ocr_done)
+        self._clip_ready.connect(self._on_clip_ready)
+        self._save_done.connect(self._on_save_done)
 
         # Crea automáticamente la carpeta de capturas (Imágenes\FizzShot) si no existe
         ensure_save_dir()
@@ -3645,12 +3825,11 @@ class App(QObject):
         self._start_hotkeys()
         # Al arrancar Windows, explorer.exe puede tardar unos segundos en mostrar la bandeja;
         # re-verificamos y pre-calentamos iconos/fuentes para que la 1ª captura sea instantánea.
+        # Tras el arranque no usamos polling periódico: WinHotkeys escucha WM_POWERBROADCAST
+        # (al volver de suspensión), WM_DISPLAYCHANGE y TaskbarCreated para 0 wakeups en reposo.
         QTimer.singleShot(400, self._prewarm_caches)
         QTimer.singleShot(2500, self._ensure_tray_and_hotkeys)
         QTimer.singleShot(6000, self._ensure_tray_and_hotkeys)
-        self._health_timer = QTimer(self)
-        self._health_timer.timeout.connect(self._ensure_tray_and_hotkeys)
-        self._health_timer.start(30000)
 
         s = cfg()
         if is_startup and not s.value("welcomed", False, type=bool):
@@ -3880,6 +4059,8 @@ class App(QObject):
         self.overlay.closed.connect(self._overlay_closed)
         self.overlay.message.connect(lambda m: self.tray.showMessage(APP_NAME, m))
         self.overlay.saved.connect(self._on_saved)
+        self.overlay.copy_requested.connect(self._start_copy)
+        self.overlay.save_requested.connect(self._start_save)
         self.overlay.pinned.connect(self._on_pinned)
         self.overlay.ocr_requested.connect(self._start_ocr)
         self.overlay.dialog_active.connect(self._on_dialog_active)
@@ -3910,11 +4091,53 @@ class App(QObject):
         pin = PinnedWindow(img, gpos, dpr, border_color)
         pin.closed.connect(lambda w: self.pins.remove(w) if w in self.pins else None)
         pin.saved.connect(self._on_saved)
+        pin.copy_requested.connect(self._start_copy)
+        pin.save_requested.connect(self._start_save)
         pin.message.connect(lambda m: self.tray.showMessage(APP_NAME, m))
         pin.ocr_requested.connect(self._start_ocr)
         self.pins.append(pin)
         pin.show()
         force_foreground_window(pin)
+        self._record_successful_use()
+
+    def _start_copy(self, img: QImage, notify: bool = True):
+        """Codifica PNG lossless y CF_DIB en un hilo en segundo plano para 0 ms de bloqueo UI."""
+        def worker():
+            clean, png_bytes, dib_bytes = _prepare_clipboard_payloads(img)
+            self._clip_ready.emit(clean, png_bytes, dib_bytes, notify)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_clip_ready(self, clean: QImage, png_bytes: bytes, dib_bytes: bytes, notify: bool):
+        _write_clipboard_payloads(clean, png_bytes, dib_bytes)
+        if notify:
+            self.tray.showMessage(APP_NAME, "Captura copiada al portapapeles (sin pérdida)")
+            self._record_successful_use()
+
+    def _start_save(self, img: QImage, path: str, also_copy: bool = False):
+        """Guarda el PNG lossless (y opcionalmente prepara el portapapeles) en segundo plano."""
+        def worker():
+            if also_copy:
+                clean, png_bytes, dib_bytes = _prepare_clipboard_payloads(img)
+                self._clip_ready.emit(clean, png_bytes, dib_bytes, False)
+                ok = False
+                try:
+                    with open(path, "wb") as f:
+                        f.write(png_bytes)
+                    ok = True
+                except OSError:
+                    ok = False
+            else:
+                ok = img.save(path, "PNG", 80)
+            self._save_done.emit(path, ok, also_copy)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_save_done(self, path: str, ok: bool, also_copy: bool):
+        if ok:
+            self._on_saved(path)
+        elif also_copy:
+            self.tray.showMessage(APP_NAME, "Copiada al portapapeles (no se pudo guardar)")
+        else:
+            self.tray.showMessage(APP_NAME, "No se pudo guardar la captura")
 
     def _start_ocr(self, img: QImage):
         self.tray.showMessage(f"{APP_NAME} — OCR", "Analizando texto…",
@@ -3934,6 +4157,7 @@ class App(QObject):
             self._ocr_dlg = dlg
             dlg.show()
             force_foreground_window(dlg)
+            self._record_successful_use()
         else:
             self.tray.showMessage(f"{APP_NAME} — OCR",
                                   "No se detectó texto reconocible en el área seleccionada.")
@@ -3952,6 +4176,33 @@ class App(QObject):
             f"{name}\nClic para abrir",
             QSystemTrayIcon.MessageIcon.Information,
             4000)
+        self._record_successful_use()
+
+    def _record_successful_use(self):
+        """Cuenta usos exitosos y muestra el aviso de calificación una única vez."""
+        s = cfg()
+        if s.value("review_prompt_done", False, type=bool):
+            return
+        count = int(s.value("use_count", 0, type=int)) + 1
+        s.setValue("use_count", count)
+        if count >= REVIEW_TRIGGER_COUNT and self._review_dlg is None:
+            s.setValue("review_prompt_done", True)
+            s.sync()
+            QTimer.singleShot(900, self._show_review_prompt)
+
+    def _show_review_prompt(self):
+        if self._review_dlg is not None:
+            return
+        dlg = ReviewDialog()
+        dlg.finished.connect(self._on_review_dlg_closed)
+        self._review_dlg = dlg
+        dlg.show()
+        force_foreground_window(dlg)
+
+    def _on_review_dlg_closed(self):
+        if self._review_dlg is not None:
+            self._review_dlg.deleteLater()
+            self._review_dlg = None
 
     def _open_last_saved(self):
         """Abre la última captura guardada al hacer clic en la notificación."""
