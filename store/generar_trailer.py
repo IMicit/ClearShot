@@ -275,22 +275,22 @@ def draw_tiktok_captions(p: QPainter, words: list[dict], t: float):
     g_start = (active_i // chunk_size) * chunk_size
     group = words[g_start:g_start + chunk_size]
 
-    base_font = QFont("Segoe UI", 46)
+    base_font = QFont("Segoe UI", 26)
     base_font.setBold(True)
     p.setFont(base_font)
     fm = p.fontMetrics()
 
-    # Calcula ancho total del grupo
-    gap = 24
+    # Calcula ancho total del grupo (compacto y no invasivo)
+    gap = 14
     widths = [fm.horizontalAdvance(w["word"].upper()) for w in group]
     total_w = sum(widths) + gap * (len(group) - 1)
-    y_center = H - 148
+    y_center = H - 68
 
-    # Fondo pill translúcido oscuro para máxima legibilidad
-    bg_r = QRectF((W - total_w) / 2 - 36, y_center - 46, total_w + 72, 92)
+    # Fondo pill sutil oscuro para buena legibilidad sin tapar la interfaz
+    bg_r = QRectF((W - total_w) / 2 - 22, y_center - 26, total_w + 44, 52)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(10, 12, 20, 210))
-    p.drawRoundedRect(bg_r, 22, 22)
+    p.setBrush(QColor(10, 12, 20, 195))
+    p.drawRoundedRect(bg_r, 14, 14)
 
     cx = (W - total_w) / 2
     for idx_in_g, w in enumerate(group):
@@ -301,15 +301,15 @@ def draw_tiktok_captions(p: QPainter, words: list[dict], t: float):
         p.save()
         if is_active:
             local_p = min(1.0, max(0.0, (t - w["start"]) / 0.14))
-            sc = 1.0 + 0.12 * ease_out_back(local_p)
+            sc = 1.0 + 0.07 * ease_out_back(local_p)
             p.translate(cx + w_px / 2, y_center)
             p.scale(sc, sc)
             p.translate(-(cx + w_px / 2), -y_center)
 
-        # Trazo grueso negro + relleno blanco o amarillo TikTok
+        # Trazo negro fino + relleno blanco o amarillo TikTok
         path = QPainterPath()
-        path.addText(cx, y_center + 17, base_font, txt)
-        p.setPen(QPen(QColor("#000000"), 8, Qt.PenStyle.SolidLine,
+        path.addText(cx, y_center + 10, base_font, txt)
+        p.setPen(QPen(QColor("#000000"), 4, Qt.PenStyle.SolidLine,
                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
