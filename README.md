@@ -1,6 +1,6 @@
 # FizzShot — Screenshot & OCR
 
-[![Get it from Microsoft](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/search?query=FizzShot)
+[![Get it from Microsoft](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/detail/9NV662LBCG8V)
 
 Capturador de pantalla para Windows **100% sin pérdida de calidad (Lossless PNG)** con anotaciones instantáneas, pixelado seguro, **Pin en pantalla** (`F`), **OCR IA offline** (`O`) y **Modo Fondo Bonito** (`B`). Captura a la resolución física real de tu pantalla (`Per-Monitor V2`), con **0% de uso de CPU en reposo** y privacidad total sin nube.
 

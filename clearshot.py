@@ -56,7 +56,7 @@ except ImportError:
                                  QVBoxLayout, QWidget)
 
 APP_NAME = "FizzShot"
-STORE_PRODUCT_ID = ""  # Pega aquí tu Store ID de 12 caracteres desde Partner Center (ej: "9NXXXXXXXXXX")
+STORE_PRODUCT_ID = "9NV662LBCG8V"  # Store ID oficial en Partner Center
 REVIEW_TRIGGER_COUNT = 15  # Capturas exitosas antes de mostrar el aviso único de reseña
 ACCENT = "#7C4DFF"
 PALETTE = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c2e0",
