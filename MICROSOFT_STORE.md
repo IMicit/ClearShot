@@ -16,11 +16,14 @@ Esta guía contiene todo el material **optimizado para ASO (App Store Optimizati
 - En Partner Center → **Product management → Product names**, reserva el nombre **`FizzShot - Screenshot & OCR`** (y mantén también reservado **`FizzShot`** para que coincida con el `DisplayName` de `AppxManifest.xml`).
 - En cada *Store listing*, selecciona **`FizzShot - Screenshot & OCR`** como nombre visible en la tienda: el título es el campo con mayor peso en el buscador de Microsoft Store.
 
-### Pricing and availability (Precio y disponibilidad)
+### Pricing and availability (Precio y disponibilidad — Sin inicio de sesión obligatorio)
 - **Markets:** Todos los mercados (*All markets*).
-- **Base price:** **`$0.99 USD`** (nivel de entrada más accesible de la Microsoft Store).
-- **Free trial:** **`Time-limited trial → 7 days`** (prueba gratuita completa de 7 días sin fricción).
-- **Pagos (PayPal):** En Partner Center → **Account settings → Payout and tax profiles**, configura tu cuenta de **PayPal** como método de pago (Microsoft deposita automáticamente al alcanzar el umbral mínimo).
+- **Base price en Microsoft Store:** **`Free ($0.00)`**
+  - **¿Por qué `Free` en la ficha de la Store?** Porque en la Microsoft Store, cualquier app de pago (incluso con prueba gratis nativa) **obliga al usuario a iniciar sesión con cuenta Microsoft antes de descargar**, lo que hace caer las descargas. Publicándola como **Gratis**, los usuarios de Windows pueden descargarla sin fricción de cuenta.
+- **Monetización dentro de la app (Política 10.8 de Microsoft Store — 0% comisión):**
+  - La política 10.8 de Microsoft Store **permite explícitamente** que apps de escritorio PC (Win32/MSIX que no sean juegos) usen **comercio de terceros como PayPal** para cobrar dentro de la app.
+  - Modelo recomendado: **7 días de uso libre sin cuenta → desbloqueo único de `$0.99 USD` directo a tu PayPal**.
+  - En Partner Center → **Properties**, marca la casilla de declaración de que la app incluye compras / comercio externo dentro de la aplicación (*In-app purchases / third-party commerce*).
 
 ### Properties (Propiedades)
 - **Category:** `Utilities & tools` *(Utilidades y herramientas)*
