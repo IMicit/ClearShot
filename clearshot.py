@@ -4226,6 +4226,50 @@ class App(QObject):
             self.tray.showMessage(APP_NAME, f"Carpeta creada y activada:\n{d}")
 
 
+def _is_windows_session_startup() -> bool:
+    """Detecta si FizzShot arrancó junto con el inicio de sesión de Windows
+    (incluyendo MSIX desktop:StartupTask, donde Windows no siempre pasa --startup)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        u32 = ctypes.windll.user32
+        k32.GetTickCount64.restype = ctypes.c_uint64
+        if k32.GetTickCount64() < 120_000:
+            return True
+        shell_hwnd = u32.GetShellWindow()
+        if not shell_hwnd:
+            # Si el shell de escritorio aún no existe, estamos en pleno arranque de sesión
+            return True
+        pid = wintypes.DWORD(0)
+        u32.GetWindowThreadProcessId(shell_hwnd, ctypes.byref(pid))
+        if pid.value:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            if h:
+                try:
+                    ct = wintypes.FILETIME()
+                    et = wintypes.FILETIME()
+                    kt = wintypes.FILETIME()
+                    ut = wintypes.FILETIME()
+                    now = wintypes.FILETIME()
+                    if k32.GetProcessTimes(h, ctypes.byref(ct), ctypes.byref(et),
+                                           ctypes.byref(kt), ctypes.byref(ut)):
+                        k32.GetSystemTimeAsFileTime(ctypes.byref(now))
+                        t_ct = (ct.dwHighDateTime << 32) | ct.dwLowDateTime
+                        t_now = (now.dwHighDateTime << 32) | now.dwLowDateTime
+                        age_sec = (t_now - t_ct) / 10_000_000.0
+                        if 0.0 <= age_sec < 120.0:
+                            return True
+                finally:
+                    k32.CloseHandle(h)
+    except Exception:
+        pass
+    return False
+
+
 def main():
     if sys.platform == "win32":
         try:
@@ -4255,8 +4299,8 @@ def main():
     _win_mutex = None
     _cap_event = None
     lock = None
-    is_startup = "--startup" in sys.argv
     force_tutorial = "--tutorial" in sys.argv
+    is_startup = ("--startup" in sys.argv) or (not force_tutorial and _is_windows_session_startup())
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
