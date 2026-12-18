@@ -3672,12 +3672,12 @@ class OcrResultDialog(QDialog):
         QApplication.clipboard().setText(self.editor.toPlainText())
         self.pill.setText("✓ Copiado al portapapeles")
         self.pill.setStyleSheet("")
+        self.accept()
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (
                 e.modifiers() & Qt.KeyboardModifier.ControlModifier):
             self._copy_text()
-            self.accept()
             return
         super().keyPressEvent(e)
 
