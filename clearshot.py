@@ -491,6 +491,20 @@ def tool_icon(key: str, color: str = "#e8e8ee") -> QIcon:
             p.drawPolyline(QPolygonF([QPointF(x + dx * 3.5, y), QPointF(x, y), QPointF(x, y + dy * 3.5)]))
         p.drawLine(QPointF(7.5, 7.5), QPointF(14.5, 7.5))
         p.drawLine(QPointF(11, 7.5), QPointF(11, 15))
+    elif key == "qr":
+        # Tres cuadrados buscadores de QR + módulos en esquina inferior derecha
+        p.drawRect(QRectF(4, 4, 5.5, 5.5))
+        p.drawRect(QRectF(12.5, 4, 5.5, 5.5))
+        p.drawRect(QRectF(4, 12.5, 5.5, 5.5))
+        p.setBrush(c)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRect(QRectF(6.0, 6.0, 1.5, 1.5))
+        p.drawRect(QRectF(14.5, 6.0, 1.5, 1.5))
+        p.drawRect(QRectF(6.0, 14.5, 1.5, 1.5))
+        p.drawRect(QRectF(12.5, 12.5, 2.2, 2.2))
+        p.drawRect(QRectF(15.8, 12.5, 2.2, 2.2))
+        p.drawRect(QRectF(12.5, 15.8, 2.2, 2.2))
+        p.drawRect(QRectF(15.8, 15.8, 2.2, 2.2))
     elif key == "beautify":
         # Ruleta de colores con los colores base de la paleta
         r = QRectF(3.5, 3.5, 15, 15)
@@ -1198,6 +1212,47 @@ def run_ocr(img: QImage) -> str:
     return win_txt if win_txt else (txt or "")
 
 
+def decode_qr(img: QImage) -> str:
+    """Decodifica un código QR desde una QImage y devuelve su contenido (o '' si no existe)."""
+    if img is None or img.isNull() or img.width() <= 0 or img.height() <= 0:
+        return ""
+    try:
+        import cv2
+        import numpy as np
+
+        rgba = img.convertToFormat(QImage.Format.Format_RGBA8888)
+        w, h = rgba.width(), rgba.height()
+        bpl = rgba.bytesPerLine()
+        buf = np.frombuffer(rgba.constBits(), dtype=np.uint8, count=bpl * h)
+        buf = buf.reshape((h, bpl))[:, :w * 4].reshape((h, w, 4))
+        bgr = cv2.cvtColor(buf, cv2.COLOR_RGBA2BGR)
+
+        detector = cv2.QRCodeDetector()
+        txt, _, _ = detector.detectAndDecode(bgr)
+        if txt:
+            return txt.strip()
+
+        ok_multi, infos, _, _ = detector.detectAndDecodeMulti(bgr)
+        if ok_multi and infos:
+            unique = list(dict.fromkeys(s.strip() for s in infos if s and s.strip()))
+            if unique:
+                return "\n".join(unique)
+
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        txt, _, _ = detector.detectAndDecode(up)
+        if txt:
+            return txt.strip()
+
+        inv = 255 - gray
+        txt, _, _ = detector.detectAndDecode(inv)
+        if txt:
+            return txt.strip()
+        return ""
+    except Exception:
+        return ""
+
+
 class PinnedWindow(QWidget):
     """Captura flotante fijada (Pin to screen) estilo Canva:
     - 3 puntitos (⋯) AFUERA de la captura (arriba/abajo/izq/der según posición en pantalla)
@@ -1211,6 +1266,7 @@ class PinnedWindow(QWidget):
     save_requested = pyqtSignal(QImage, str, bool)
     message = pyqtSignal(str)
     ocr_requested = pyqtSignal(QImage)
+    qr_requested = pyqtSignal(QImage)
 
     PAD = 28  # Margen transparente exterior para los 3 puntitos y tiradores tipo Canva
 
@@ -1510,6 +1566,9 @@ class PinnedWindow(QWidget):
         elif k == Qt.Key.Key_O:
             self._flash("OCR…")
             self.ocr_requested.emit(self.raw_img)
+        elif k == Qt.Key.Key_Q:
+            self._flash("QR…")
+            self.qr_requested.emit(self.raw_img)
         elif t == "b":
             self.cycle_border_color()
         elif not ctrl and t.isdigit() and 1 <= int(t) <= len(PALETTE):
@@ -1534,6 +1593,8 @@ class PinnedWindow(QWidget):
         m.addAction("Guardar  (Ctrl+S)", self.save_img)
         m.addAction("Extraer texto OCR  (O)", lambda: (
             self._flash("OCR…"), self.ocr_requested.emit(self.raw_img)))
+        m.addAction("Copiar QR  (Q)", lambda: (
+            self._flash("QR…"), self.qr_requested.emit(self.raw_img)))
         for pct in (100, 75, 50):
             m.addAction(f"Opacidad {pct}%", lambda p=pct: self._set_opac(p / 100))
         m.exec(gpos)
@@ -1553,6 +1614,7 @@ class Overlay(QWidget):
     save_requested = pyqtSignal(QImage, str, bool)  # (img, path, also_copy)
     pinned = pyqtSignal(QImage, QPoint, float, str)
     ocr_requested = pyqtSignal(QImage)
+    qr_requested = pyqtSignal(QImage)
     dialog_active = pyqtSignal(bool)
     settings_requested = pyqtSignal(str)
 
@@ -1679,9 +1741,12 @@ class Overlay(QWidget):
         self.pin_btn.clicked.connect(self.pin_capture)
         self.ocr_btn = self._tbtn("ocr", "Extraer texto de la imagen al portapapeles (OCR)  (O)")
         self.ocr_btn.clicked.connect(self.ocr_capture)
+        self.qr_btn = self._tbtn("qr", "Copiar contenido de código QR al portapapeles  (Q)")
+        self.qr_btn.clicked.connect(self.qr_capture)
         row1.addWidget(self.beautify_btn)
         row1.addWidget(self.pin_btn)
         row1.addWidget(self.ocr_btn)
+        row1.addWidget(self.qr_btn)
         row1.addSpacing(6)
         row1.addWidget(_sep())
         row1.addSpacing(6)
@@ -2508,6 +2573,8 @@ class Overlay(QWidget):
                 self.pin_capture()
             elif t == "o":
                 self.ocr_capture()
+            elif t == "q":
+                self.qr_capture()
             elif t.isdigit() and 1 <= int(t) <= len(PALETTE):
                 self._set_color(PALETTE[int(t) - 1])
             elif t == "-" or k == Qt.Key.Key_Minus:
@@ -2572,6 +2639,14 @@ class Overlay(QWidget):
             return
         self.cancel()
         self.ocr_requested.emit(img)
+
+    def qr_capture(self):
+        """Decodifica un código QR de la captura y lo copia al portapapeles."""
+        img = self.render_result(beautify=False)
+        if img is None:
+            return
+        self.cancel()
+        self.qr_requested.emit(img)
 
     def copy(self):
         img = self.render_result()
@@ -3682,6 +3757,61 @@ class OcrResultDialog(QDialog):
         super().keyPressEvent(e)
 
 
+class FloatingToast(QWidget):
+    """Pantallita flotante discreta que muestra un aviso breve y desaparece sola."""
+
+    def __init__(self, text: str, bg_color: str = "#e53935", duration_ms: int = 900, parent=None):
+        super().__init__(parent)
+        self._text = text
+        self._bg_color = QColor(bg_color)
+        self._opacity = 1.0
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+        fm = _fm(12, bold=True)
+        pad_x, pad_y = 20, 10
+        w = max(108, fm.horizontalAdvance(text) + pad_x * 2)
+        h = fm.height() + pad_y * 2
+        self.setFixedSize(w, h)
+
+        pos = QCursor.pos()
+        screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+        x = max(geo.left() + 12, min(pos.x() - w // 2, geo.right() - w - 12))
+        y = max(geo.top() + 12, min(pos.y() - h - 16, geo.bottom() - h - 12))
+        self.move(x, y)
+
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(20)
+        self._fade_timer.timeout.connect(self._step_fade)
+        QTimer.singleShot(max(100, duration_ms), self._fade_timer.start)
+
+    def _step_fade(self):
+        self._opacity = max(0.0, self._opacity - 0.12)
+        self.setWindowOpacity(self._opacity)
+        if self._opacity <= 0.0:
+            self._fade_timer.stop()
+            self.close()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setBrush(self._bg_color)
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1))
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        p.setFont(_font(12, bold=True))
+        p.setPen(QColor("#ffffff"))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
+
+
 # ============================================================ aplicación
 class ReviewDialog(QDialog):
     """Aviso discreto y único (se muestra solo una vez tras N capturas exitosas)."""
@@ -3763,6 +3893,7 @@ class ReviewDialog(QDialog):
 class App(QObject):
     hotkey = pyqtSignal()
     ocr_done = pyqtSignal(str)
+    qr_done = pyqtSignal(str)
     _clip_ready = pyqtSignal(object, bytes, bytes, bool)
     _save_done = pyqtSignal(str, bool, bool)
 
@@ -3776,7 +3907,9 @@ class App(QObject):
         self._hotkey_dlg: HotkeyDialog | None = None
         self._ocr_dlg: OcrResultDialog | None = None
         self._review_dlg: ReviewDialog | None = None
+        self._toast: FloatingToast | None = None
         self.ocr_done.connect(self._on_ocr_done)
+        self.qr_done.connect(self._on_qr_done)
         self._clip_ready.connect(self._on_clip_ready)
         self._save_done.connect(self._on_save_done)
 
@@ -3885,7 +4018,7 @@ class App(QObject):
         """Pre-renderiza iconos vectoriales y fuentes en segundo plano tras iniciar."""
         for key, _, _ in TOOLS:
             tool_icon(key)
-        for key in ("undo", "redo", "beautify", "pin", "ocr", "folder", "settings",
+        for key in ("undo", "redo", "beautify", "pin", "ocr", "qr", "folder", "settings",
                     "copy", "save", "close", "minus", "plus"):
             tool_icon(key)
         tool_icon("copy", "#ffffff")
@@ -4063,6 +4196,7 @@ class App(QObject):
         self.overlay.save_requested.connect(self._start_save)
         self.overlay.pinned.connect(self._on_pinned)
         self.overlay.ocr_requested.connect(self._start_ocr)
+        self.overlay.qr_requested.connect(self._start_qr)
         self.overlay.dialog_active.connect(self._on_dialog_active)
         self.overlay.settings_requested.connect(self._on_overlay_settings)
         self._register_esc_hotkeys()
@@ -4095,6 +4229,7 @@ class App(QObject):
         pin.save_requested.connect(self._start_save)
         pin.message.connect(lambda m: self.tray.showMessage(APP_NAME, m))
         pin.ocr_requested.connect(self._start_ocr)
+        pin.qr_requested.connect(self._start_qr)
         self.pins.append(pin)
         pin.show()
         force_foreground_window(pin)
@@ -4166,6 +4301,32 @@ class App(QObject):
         if self._ocr_dlg is not None:
             self._ocr_dlg.deleteLater()
             self._ocr_dlg = None
+
+    def _show_toast(self, text: str, bg_color: str = "#e53935", duration_ms: int = 900):
+        if self._toast is not None:
+            try:
+                self._toast.close()
+            except RuntimeError:
+                pass
+            self._toast = None
+        toast = FloatingToast(text, bg_color=bg_color, duration_ms=duration_ms)
+        toast.destroyed.connect(lambda: setattr(self, "_toast", None) if self._toast is toast else None)
+        self._toast = toast
+        toast.show()
+
+    def _start_qr(self, img: QImage):
+        def worker():
+            txt = decode_qr(img)
+            self.qr_done.emit(txt)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_qr_done(self, txt: str):
+        if txt:
+            QApplication.clipboard().setText(txt)
+            self._show_toast("QR copiado", bg_color="#2e7d32", duration_ms=1100)
+            self._record_successful_use()
+        else:
+            self._show_toast("No existe", bg_color="#e53935", duration_ms=900)
 
     def _on_saved(self, path: str):
         """Muestra notificación clickeable al guardar una captura."""
