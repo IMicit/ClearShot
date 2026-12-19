@@ -902,7 +902,7 @@ def write_appx_manifest(identity_name: str = "CristbalMuoz.ClearShotPro",
                         publisher_id: str = "CN=C6827F92-4142-476D-B093-94A5E19E14FA",
                         publisher_display: str = "Cristóbal Muñoz",
                         display_name: str = "FizzShot",
-                        version: str = "1.4.6.0"):
+                        version: str = "1.4.7.0"):
     manifest = f"""<?xml version="1.0" encoding="utf-8"?>
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -990,7 +990,7 @@ def ensure_makeappx() -> Path:
 
 
 def build_msix(identity_name: str, publisher_id: str, publisher_display: str,
-               display_name: str = "FizzShot", version: str = "1.4.6.0") -> Path:
+               display_name: str = "FizzShot", version: str = "1.4.7.0") -> Path:
     """Empaqueta dist/ClearShot + AppxManifest.xml + assets en store/ClearShot.msix."""
     dist_dir = ROOT / "dist" / "ClearShot"
     if not (dist_dir / "ClearShot.exe").exists():
@@ -1025,7 +1025,7 @@ def main():
     publisher_id = "CN=C6827F92-4142-476D-B093-94A5E19E14FA"
     publisher_display = "Cristóbal Muñoz"
     display_name = "FizzShot"
-    version = "1.4.6.0"
+    version = "1.4.7.0"
     id_file = STORE_DIR / "partner_identity.json"
     if id_file.exists():
         cfg_data = json.loads(id_file.read_text(encoding="utf-8"))
