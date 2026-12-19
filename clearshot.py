@@ -317,6 +317,48 @@ def is_windows_snipping_prtsc_enabled() -> bool:
         return False
 
 
+def set_windows_snipping_prtsc_enabled(enabled: bool) -> bool:
+    """Activa o desactiva la captura de Windows Recortes con la tecla Impr Pant (HKCU, sin admin)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            r"Control Panel\Keyboard",
+            0,
+            winreg.KEY_SET_VALUE,
+        ) as k:
+            winreg.SetValueEx(
+                k,
+                "PrintScreenKeyForSnippingEnabled",
+                0,
+                winreg.REG_DWORD,
+                1 if enabled else 0,
+            )
+        try:
+            import ctypes
+            from ctypes import wintypes
+            HWND_BROADCAST = 0xFFFF
+            WM_SETTINGCHANGE = 0x001A
+            SMTO_ABORTIFHUNG = 0x0002
+            res = wintypes.DWORD()
+            ctypes.windll.user32.SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                "Control Panel\\Keyboard",
+                SMTO_ABORTIFHUNG,
+                1000,
+                ctypes.byref(res),
+            )
+        except Exception:
+            pass
+        return True
+    except OSError:
+        return False
+
+
 def open_windows_prtsc_settings():
     """Abre directamente la página de Windows para liberar Impr Pant de Recortes."""
     QDesktopServices.openUrl(QUrl("ms-settings:easeofaccess-keyboard"))
@@ -3132,29 +3174,22 @@ class HotkeyDialog(QDialog):
         cl.addLayout(prow)
         root.addWidget(card)
 
-        prtsc_box = QFrame()
-        prtsc_box.setObjectName("warncard" if is_windows_snipping_prtsc_enabled() else "accentcard")
-        pl = QHBoxLayout(prtsc_box)
+        self.prtsc_box = QFrame()
+        self.prtsc_box.setObjectName("warncard" if is_windows_snipping_prtsc_enabled() else "accentcard")
+        pl = QHBoxLayout(self.prtsc_box)
         pl.setContentsMargins(14, 10, 14, 10)
         pl.setSpacing(10)
-        pmsg = (
-            "Recortes de Windows está ocupando Impr Pant. Desactívalo en Windows para que "
-            f"{APP_NAME} lo reemplace, o elige otra tecla arriba."
-            if is_windows_snipping_prtsc_enabled()
-            else f"¿Quieres que {APP_NAME} reemplace la tecla Impr Pant de Windows? "
-            f"Asegúrate de tener desactivado Recortes en Windows (respaldo: {BACKUP_HOTKEY[2]})."
-        )
-        note = QLabel(pmsg)
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        pl.addWidget(note, 1)
-        win_btn = QPushButton("Ajustes de Windows")
-        win_btn.setObjectName("chip")
-        win_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        win_btn.setToolTip("Abrir Configuración de Windows → Teclado → Impr Pant")
-        win_btn.clicked.connect(open_windows_prtsc_settings)
-        pl.addWidget(win_btn)
-        root.addWidget(prtsc_box)
+        self.prtsc_note = QLabel()
+        self.prtsc_note.setObjectName("muted")
+        self.prtsc_note.setWordWrap(True)
+        pl.addWidget(self.prtsc_note, 1)
+        self.prtsc_btn = QPushButton()
+        self.prtsc_btn.setObjectName("chip")
+        self.prtsc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.prtsc_btn.clicked.connect(self._on_prtsc_btn)
+        pl.addWidget(self.prtsc_btn)
+        root.addWidget(self.prtsc_box)
+        self._refresh_prtsc_box()
 
         btns = QHBoxLayout()
         btns.setSpacing(8)
@@ -3205,6 +3240,36 @@ class HotkeyDialog(QDialog):
     def _on_captured(self, mods: int, vk: int, label: str):
         self._cand = (mods, vk, label)
         self._set_status(f"Combinación lista: {label}. Pulsa 'Guardar atajo' para aplicarla.", "ok")
+
+    def _refresh_prtsc_box(self):
+        busy = is_windows_snipping_prtsc_enabled()
+        self.prtsc_box.setObjectName("warncard" if busy else "accentcard")
+        self.prtsc_box.style().unpolish(self.prtsc_box)
+        self.prtsc_box.style().polish(self.prtsc_box)
+        if busy:
+            self.prtsc_note.setText(
+                "Recortes de Windows está ocupando Impr Pant. Pulsa 'Liberar Impr Pant' "
+                f"para desactivarlo automáticamente y usar {APP_NAME}.")
+            self.prtsc_btn.setText("Liberar Impr Pant")
+            self.prtsc_btn.setToolTip("Desactiva Recortes de Windows en la tecla Impr Pant")
+        else:
+            self.prtsc_note.setText(
+                f"Impr Pant está libre de Recortes de Windows para que {APP_NAME} lo use "
+                f"(respaldo: {BACKUP_HOTKEY[2]}).")
+            self.prtsc_btn.setText("Ajustes de Windows")
+            self.prtsc_btn.setToolTip("Abrir Configuración de Windows → Teclado → Impr Pant")
+
+    def _on_prtsc_btn(self):
+        if is_windows_snipping_prtsc_enabled():
+            ok = set_windows_snipping_prtsc_enabled(False)
+            self._refresh_prtsc_box()
+            if ok and not is_windows_snipping_prtsc_enabled():
+                self._set_status(
+                    f"Listo: Impr Pant liberado de Recortes de Windows para {APP_NAME}.", "ok")
+                return
+            self._set_status(
+                "No se pudo cambiar automáticamente. Desactívalo en los ajustes de Windows.", "err")
+        open_windows_prtsc_settings()
 
     def _select_preset(self, mods: int, vk: int, label: str):
         self._cand = (mods, vk, label)
@@ -3518,12 +3583,12 @@ class TutorialDialog(QDialog):
 
         wrow = QHBoxLayout()
         wrow.setSpacing(8)
-        self.win_prtsc_btn = QPushButton("Reemplazar Impr Pant de Windows →")
+        self.win_prtsc_btn = QPushButton("Ajustes de Windows →")
         self.win_prtsc_btn.setObjectName("chip")
         self.win_prtsc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.win_prtsc_btn.setToolTip(
-            "Abre los ajustes de teclado de Windows para desactivar Recortes en Impr Pant")
-        self.win_prtsc_btn.clicked.connect(open_windows_prtsc_settings)
+            "Libera la tecla Impr Pant de Recortes de Windows o abre sus ajustes")
+        self.win_prtsc_btn.clicked.connect(self._on_win_prtsc_clicked)
         wrow.addWidget(self.win_prtsc_btn)
         wrow.addStretch()
         hl.addLayout(wrow)
@@ -3592,24 +3657,35 @@ class TutorialDialog(QDialog):
         outer.addWidget(tip)
         return page
 
+    def _on_win_prtsc_clicked(self):
+        if is_windows_snipping_prtsc_enabled():
+            if set_windows_snipping_prtsc_enabled(False) and not is_windows_snipping_prtsc_enabled():
+                if self._app is not None:
+                    self._app.apply_capture_hotkeys()
+                self._refresh_dynamic()
+                return
+        open_windows_prtsc_settings()
+
     def _refresh_dynamic(self):
         mods, vk, label = get_capture_hotkey()
         self.hk_badge.setText(label)
         if mods == 0 and vk == VK_SNAPSHOT:
             if is_windows_snipping_prtsc_enabled():
                 self.hk_sub.setText(
-                    "Windows tiene Recortes activado en Impr Pant. Desactívalo con el botón de "
-                    f"abajo para que {APP_NAME} lo reemplace, o cambia la tecla arriba "
+                    "Windows tiene Recortes activado en Impr Pant. Pulsa el botón de abajo para "
+                    f"liberarlo automáticamente para {APP_NAME}, o cambia la tecla arriba "
                     f"(respaldo: {BACKUP_HOTKEY[2]}).")
+                self.win_prtsc_btn.setText("Liberar Impr Pant ahora →")
             else:
                 self.hk_sub.setText(
                     f"{APP_NAME} usa Impr Pant para reemplazar la captura de Windows "
-                    f"(respaldo: {BACKUP_HOTKEY[2]}). Si Windows abre Recortes, desactívalo abajo "
-                    "o elige otra tecla.")
+                    f"(respaldo: {BACKUP_HOTKEY[2]}). Recortes de Windows está desactivado.")
+                self.win_prtsc_btn.setText("Ajustes de Windows →")
         else:
             self.hk_sub.setText(
                 f"Tu tecla elegida reemplaza la captura rápida por {label} "
                 f"(respaldo: {BACKUP_HOTKEY[2]}). Puedes cambiarla de nuevo cuando quieras.")
+            self.win_prtsc_btn.setText("Ajustes de Windows →")
         self.folder_lbl.setText(str(ensure_save_dir()))
 
     def _go(self, idx: int):
@@ -3775,9 +3851,9 @@ class FloatingToast(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
 
-        fm = _fm(12, bold=True)
-        pad_x, pad_y = 20, 10
-        w = max(108, fm.horizontalAdvance(text) + pad_x * 2)
+        fm = _fm(11, bold=True)
+        pad_x, pad_y = 14, 6
+        w = max(84, fm.horizontalAdvance(text) + pad_x * 2)
         h = fm.height() + pad_y * 2
         self.setFixedSize(w, h)
 
@@ -3807,7 +3883,7 @@ class FloatingToast(QWidget):
         p.setBrush(self._bg_color)
         p.setPen(QPen(QColor(255, 255, 255, 70), 1))
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        p.setFont(_font(12, bold=True))
+        p.setFont(_font(11, bold=True))
         p.setPen(QColor("#ffffff"))
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
 
@@ -4045,6 +4121,8 @@ class App(QObject):
         for hid in (1, 11, 12, 2):
             self._hk.unregister(hid)
         mods, vk, _ = get_capture_hotkey()
+        if mods == 0 and vk == VK_SNAPSHOT and is_windows_snipping_prtsc_enabled():
+            set_windows_snipping_prtsc_enabled(False)
         ok_main = self._hk.register(1, mods, vk)
         if mods == 0 and vk == VK_SNAPSHOT:
             self._hk.register(11, WinHotkeys.MOD_CONTROL, VK_SNAPSHOT)
@@ -4065,6 +4143,8 @@ class App(QObject):
             self._refresh_menu()
             return True, "Atajo actualizado."
         self.pause_capture_hotkeys()
+        if mods == 0 and vk == VK_SNAPSHOT and is_windows_snipping_prtsc_enabled():
+            set_windows_snipping_prtsc_enabled(False)
         if not self._hk.register(1, mods, vk):
             # Otro programa ya reservó esa combinación: restaurar el atajo previo
             self.apply_capture_hotkeys()
@@ -4323,7 +4403,8 @@ class App(QObject):
     def _on_qr_done(self, txt: str):
         if txt:
             QApplication.clipboard().setText(txt)
-            self._show_toast("QR copiado", bg_color="#2e7d32", duration_ms=1100)
+            preview = txt if len(txt) <= 120 else txt[:117] + "…"
+            self.tray.showMessage(f"{APP_NAME} — QR copiado", preview)
             self._record_successful_use()
         else:
             self._show_toast("No existe", bg_color="#e53935", duration_ms=900)
