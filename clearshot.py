@@ -364,6 +364,179 @@ def open_windows_prtsc_settings():
     QDesktopServices.openUrl(QUrl("ms-settings:easeofaccess-keyboard"))
 
 
+def open_windows_startup_settings():
+    """Abre la lista de aplicaciones de inicio de Windows (sin admin)."""
+    QDesktopServices.openUrl(QUrl("ms-settings:startupapps"))
+
+
+COMPETING_CAPTURE_APPS = (
+    ("Lightshot.exe", "Lightshot", "Ocupa Impr Pant por defecto mientras está abierto."),
+    ("Greenshot.exe", "Greenshot", "Ocupa Impr Pant por defecto mientras está abierto."),
+    ("ShareX.exe", "ShareX", "Puede tener la tecla Impr Pant asignada."),
+    ("Snagit32.exe", "Snagit", "Puede tener la tecla Impr Pant asignada."),
+    ("SnagitCapture.exe", "Snagit Capture", "Puede tener la tecla Impr Pant asignada."),
+    ("PicPick.exe", "PicPick", "Puede tener la tecla Impr Pant asignada."),
+    ("SnippingTool.exe", "Herramienta Recortes", "Puede interferir con Impr Pant."),
+    ("ScreenClippingHost.exe", "Recortes de Windows", "Host de recorte de pantalla activo."),
+)
+
+
+def is_onedrive_prtsc_enabled() -> bool:
+    """Devuelve True si OneDrive intercepta Impr Pant para guardar capturas (HKCU)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\OneDrive") as k:
+            val, _ = winreg.QueryValueEx(k, "SaveScreenshotsOnPrintScreen")
+            return bool(val)
+    except OSError:
+        return False
+
+
+def set_onedrive_prtsc_enabled(enabled: bool) -> bool:
+    """Activa o desactiva la captura de Impr Pant en OneDrive (HKCU, sin admin)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\OneDrive",
+            0,
+            winreg.KEY_SET_VALUE,
+        ) as k:
+            winreg.SetValueEx(
+                k,
+                "SaveScreenshotsOnPrintScreen",
+                0,
+                winreg.REG_DWORD,
+                1 if enabled else 0,
+            )
+        return True
+    except OSError:
+        return False
+
+
+def _iter_windows_processes() -> list[tuple[int, str]]:
+    """Lista procesos activos (pid, exe) usando Toolhelp32 sin lanzar subprocesos."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        TH32CS_SNAPPROCESS = 0x00000002
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = wintypes.BOOL
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        k32.Process32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == INVALID_HANDLE_VALUE:
+            return []
+        out: list[tuple[int, str]] = []
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                out.append((int(entry.th32ProcessID), str(entry.szExeFile)))
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        return out
+    except Exception:
+        return []
+
+
+def detect_capture_conflicts() -> list[dict]:
+    """Detecta configuraciones y apps de captura activas que pueden bloquear Impr Pant."""
+    if sys.platform != "win32":
+        return []
+    conflicts: list[dict] = []
+    if is_windows_snipping_prtsc_enabled():
+        conflicts.append({
+            "kind": "win_prtsc",
+            "exe": "",
+            "name": "Recortes de Windows (Impr Pant)",
+            "reason": "Windows tiene activado abrir Recortes con la tecla Impr Pant.",
+        })
+    if is_onedrive_prtsc_enabled():
+        conflicts.append({
+            "kind": "onedrive_prtsc",
+            "exe": "OneDrive.exe",
+            "name": "OneDrive (Capturas automáticas)",
+            "reason": "OneDrive está configurado para interceptar la tecla Impr Pant.",
+        })
+    running_lower = {exe.lower() for _, exe in _iter_windows_processes()}
+    for exe, name, reason in COMPETING_CAPTURE_APPS:
+        if exe.lower() in running_lower:
+            conflicts.append({
+                "kind": "process",
+                "exe": exe,
+                "name": name,
+                "reason": reason,
+            })
+    return conflicts
+
+
+def close_competing_app(exe_name: str) -> bool:
+    """Cierra los procesos propios del usuario cuyo ejecutable coincida con exe_name.
+    No requiere permisos de administrador; si el proceso es elevado, devuelve False."""
+    if sys.platform != "win32" or not exe_name:
+        return False
+    target = exe_name.lower()
+    pids = [pid for pid, exe in _iter_windows_processes() if exe.lower() == target and pid != os.getpid()]
+    if not pids:
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        PROCESS_TERMINATE = 0x0001
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k32.TerminateProcess.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        closed_any = False
+        for pid in pids:
+            h = k32.OpenProcess(PROCESS_TERMINATE, False, pid)
+            if not h:
+                continue
+            try:
+                if k32.TerminateProcess(h, 0):
+                    closed_any = True
+            finally:
+                k32.CloseHandle(h)
+        return closed_any
+    except Exception:
+        return False
+
+
 def pick_folder(parent=None) -> Path | None:
     """Pide una carpeta y la guarda como destino definitivo."""
     ensure_save_dir()
@@ -3188,6 +3361,12 @@ class HotkeyDialog(QDialog):
         self.prtsc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.prtsc_btn.clicked.connect(self._on_prtsc_btn)
         pl.addWidget(self.prtsc_btn)
+        self.conflicts_btn = QPushButton("Conflictos…")
+        self.conflicts_btn.setObjectName("chip")
+        self.conflicts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.conflicts_btn.setToolTip("Revisar otras apps que compiten por Impr Pant")
+        self.conflicts_btn.clicked.connect(self._open_conflicts)
+        pl.addWidget(self.conflicts_btn)
         root.addWidget(self.prtsc_box)
         self._refresh_prtsc_box()
 
@@ -3259,6 +3438,11 @@ class HotkeyDialog(QDialog):
             self.prtsc_btn.setText("Ajustes de Windows")
             self.prtsc_btn.setToolTip("Abrir Configuración de Windows → Teclado → Impr Pant")
 
+    def _open_conflicts(self):
+        dlg = ClaimPrtscDialog(self._app, parent=self)
+        dlg.exec()
+        self._refresh_prtsc_box()
+
     def _on_prtsc_btn(self):
         if is_windows_snipping_prtsc_enabled():
             ok = set_windows_snipping_prtsc_enabled(False)
@@ -3292,6 +3476,266 @@ class HotkeyDialog(QDialog):
     def done(self, result: int):
         self._resume_global()
         super().done(result)
+
+
+class ClaimPrtscDialog(QDialog):
+    """Asistente en un clic para liberar Impr Pant y resolver conflictos con otras apps
+    sin requerir permisos de administrador."""
+
+    def __init__(self, app_ctrl=None, parent=None):
+        super().__init__(parent)
+        self._app = app_ctrl
+        self.setWindowTitle(f"{APP_NAME} — Dejar Impr Pant predeterminado")
+        self.setWindowIcon(make_icon())
+        self.setStyleSheet(DIALOG_QSS)
+        self.setFixedWidth(560)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 16)
+        root.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        ico = QLabel()
+        ico.setPixmap(draw_icon(36))
+        hdr.addWidget(ico)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(2)
+        t1 = QLabel(f"Dejar {APP_NAME} como capturador principal")
+        t1.setObjectName("title")
+        t2 = QLabel(
+            "Windows no permite quitar otras apps de captura sin tu permiso. "
+            "Desde aquí puedes liberar la tecla Impr Pant en un clic (sin administrador).")
+        t2.setObjectName("subtitle")
+        t2.setWordWrap(True)
+        tcol.addWidget(t1)
+        tcol.addWidget(t2)
+        hdr.addLayout(tcol, 1)
+        root.addLayout(hdr)
+
+        self.status_card = QFrame()
+        self.status_card.setObjectName("accentcard")
+        sl = QHBoxLayout(self.status_card)
+        sl.setContentsMargins(14, 11, 14, 11)
+        sl.setSpacing(10)
+        self.status_lbl = QLabel()
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet("font-size:13px; font-weight:600;")
+        sl.addWidget(self.status_lbl, 1)
+        self.claim_btn = QPushButton("Liberar Impr Pant")
+        self.claim_btn.setObjectName("primary")
+        self.claim_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.claim_btn.clicked.connect(self._claim_all)
+        sl.addWidget(self.claim_btn)
+        root.addWidget(self.status_card)
+
+        list_lbl = QLabel("Conflictos detectados en este equipo")
+        list_lbl.setObjectName("section")
+        root.addWidget(list_lbl)
+
+        self.conflicts_container = QVBoxLayout()
+        self.conflicts_container.setSpacing(8)
+        root.addLayout(self.conflicts_container)
+
+        self.feedback_lbl = QLabel("")
+        self.feedback_lbl.setObjectName("muted")
+        self.feedback_lbl.setWordWrap(True)
+        root.addWidget(self.feedback_lbl)
+
+        div = QFrame()
+        div.setObjectName("divider")
+        root.addWidget(div)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        btn_kbd = QPushButton("Teclado de Windows")
+        btn_kbd.setObjectName("chip")
+        btn_kbd.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_kbd.clicked.connect(open_windows_prtsc_settings)
+        btn_start = QPushButton("Apps de inicio")
+        btn_start.setObjectName("chip")
+        btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_start.clicked.connect(open_windows_startup_settings)
+        foot.addWidget(btn_kbd)
+        foot.addWidget(btn_start)
+        foot.addStretch()
+
+        btn_recheck = QPushButton("Re-comprobar")
+        btn_recheck.setObjectName("ghost")
+        btn_recheck.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_recheck.clicked.connect(self._refresh)
+        btn_close = QPushButton("Listo")
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.clicked.connect(self.accept)
+        foot.addWidget(btn_recheck)
+        foot.addWidget(btn_close)
+        root.addLayout(foot)
+
+        self._refresh()
+        _center_on_cursor_screen(self)
+
+    def _clear_conflicts_ui(self):
+        while self.conflicts_container.count():
+            item = self.conflicts_container.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def _is_prtsc_registered(self) -> bool:
+        if self._app is None or self._app._hk is None:
+            return not is_windows_snipping_prtsc_enabled()
+        mods, vk, _ = get_capture_hotkey()
+        if mods == 0 and vk == VK_SNAPSHOT:
+            return 1 in self._app._hk._callbacks
+        return bool(self._app._hk._callbacks)
+
+    def _refresh(self):
+        self._clear_conflicts_ui()
+        conflicts = detect_capture_conflicts()
+        mods, vk, label = get_capture_hotkey()
+        ok_reg = self._is_prtsc_registered()
+
+        if ok_reg and not conflicts:
+            self.status_card.setObjectName("accentcard")
+            self.status_lbl.setStyleSheet("color:#4ade80; font-size:13px; font-weight:600;")
+            self.status_lbl.setText(
+                f"Listo: {APP_NAME} tiene el control de {label} y no hay apps compitiendo.")
+            self.claim_btn.setVisible(False)
+        else:
+            self.status_card.setObjectName("warncard")
+            self.status_lbl.setStyleSheet("color:#fbbf24; font-size:13px; font-weight:600;")
+            if conflicts:
+                self.status_lbl.setText(
+                    f"Se encontraron {len(conflicts)} ajuste(s) o app(s) que pueden bloquear Impr Pant.")
+            else:
+                self.status_lbl.setText(
+                    f"Otra aplicación tiene reservada {label} en Windows. "
+                    "Ciérrala o revisa 'Apps de inicio' para que no vuelva a abrirse.")
+            self.claim_btn.setVisible(True)
+        self.status_card.style().unpolish(self.status_card)
+        self.status_card.style().polish(self.status_card)
+
+        if not conflicts:
+            empty_card = QFrame()
+            empty_card.setObjectName("card")
+            el = QHBoxLayout(empty_card)
+            el.setContentsMargins(14, 10, 14, 10)
+            em = QLabel(
+                "No se detectaron conflictos conocidos en ejecución "
+                "(Recortes, OneDrive, Lightshot, Greenshot, ShareX, Snagit o PicPick).")
+            em.setObjectName("muted")
+            em.setWordWrap(True)
+            el.addWidget(em)
+            self.conflicts_container.addWidget(empty_card)
+        else:
+            for c in conflicts:
+                row_card = QFrame()
+                row_card.setObjectName("card")
+                rl = QHBoxLayout(row_card)
+                rl.setContentsMargins(14, 10, 14, 10)
+                rl.setSpacing(10)
+                col = QVBoxLayout()
+                col.setSpacing(2)
+                nl = QLabel(c["name"])
+                nl.setObjectName("section")
+                rs = QLabel(c["reason"])
+                rs.setObjectName("muted")
+                rs.setWordWrap(True)
+                col.addWidget(nl)
+                col.addWidget(rs)
+                rl.addLayout(col, 1)
+
+                kind = c["kind"]
+                if kind == "win_prtsc":
+                    act = QPushButton("Desactivar")
+                    act.setObjectName("chip")
+                    act.setCursor(Qt.CursorShape.PointingHandCursor)
+                    act.clicked.connect(self._fix_win_prtsc)
+                elif kind == "onedrive_prtsc":
+                    act = QPushButton("Desactivar")
+                    act.setObjectName("chip")
+                    act.setCursor(Qt.CursorShape.PointingHandCursor)
+                    act.clicked.connect(self._fix_onedrive_prtsc)
+                else:
+                    exe = c["exe"]
+                    act = QPushButton("Cerrar app")
+                    act.setObjectName("chip")
+                    act.setCursor(Qt.CursorShape.PointingHandCursor)
+                    act.clicked.connect(lambda _=False, e=exe, n=c["name"]: self._close_app(e, n))
+                rl.addWidget(act)
+                self.conflicts_container.addWidget(row_card)
+
+        self.adjustSize()
+
+    def _set_feedback(self, text: str, kind: str = "muted"):
+        colors = {"muted": "#9aa0b0", "ok": "#4ade80", "err": "#f87171"}
+        self.feedback_lbl.setStyleSheet(f"color:{colors.get(kind, '#9aa0b0')}; font-size:12px;")
+        self.feedback_lbl.setText(text)
+
+    def _reapply_hotkeys(self):
+        if self._app is not None:
+            self._app.apply_capture_hotkeys()
+
+    def _fix_win_prtsc(self):
+        ok = set_windows_snipping_prtsc_enabled(False)
+        self._reapply_hotkeys()
+        if ok and not is_windows_snipping_prtsc_enabled():
+            self._set_feedback("Recortes de Windows desactivado en Impr Pant.", "ok")
+        else:
+            self._set_feedback(
+                "No se pudo cambiar automáticamente. Usa 'Teclado de Windows'.", "err")
+        self._refresh()
+
+    def _fix_onedrive_prtsc(self):
+        ok = set_onedrive_prtsc_enabled(False)
+        self._reapply_hotkeys()
+        if ok and not is_onedrive_prtsc_enabled():
+            self._set_feedback("Captura de Impr Pant desactivada en OneDrive.", "ok")
+        else:
+            self._set_feedback(
+                "No se pudo cambiar la opción de OneDrive automáticamente.", "err")
+        self._refresh()
+
+    def _close_app(self, exe: str, name: str):
+        ok = close_competing_app(exe)
+        if ok:
+            self._set_feedback(f"Se cerró {name}. Re-asignando Impr Pant…", "ok")
+            QTimer.singleShot(250, self._after_close)
+        else:
+            self._set_feedback(
+                f"No se pudo cerrar {name} (puede estar ejecutándose como administrador).", "err")
+            self._refresh()
+
+    def _after_close(self):
+        self._reapply_hotkeys()
+        self._refresh()
+
+    def _claim_all(self):
+        changed = []
+        if is_windows_snipping_prtsc_enabled():
+            if set_windows_snipping_prtsc_enabled(False):
+                changed.append("Recortes de Windows")
+        if is_onedrive_prtsc_enabled():
+            if set_onedrive_prtsc_enabled(False):
+                changed.append("OneDrive")
+        self._reapply_hotkeys()
+        ok_reg = self._is_prtsc_registered()
+        if ok_reg:
+            if changed:
+                self._set_feedback(
+                    f"Listo: se liberó {', '.join(changed)} y {APP_NAME} tomó Impr Pant.", "ok")
+            else:
+                self._set_feedback(f"{APP_NAME} ya tiene el control de Impr Pant.", "ok")
+        elif changed:
+            self._set_feedback(
+                f"Se desactivó {', '.join(changed)}. Cierra las apps restantes de la lista "
+                "para terminar de liberar Impr Pant.", "muted")
+        else:
+            self._set_feedback(
+                "Cierra la app que esté usando Impr Pant en la lista o revisa 'Apps de inicio'.",
+                "err")
+        self._refresh()
 
 
 class NewFolderDialog(QDialog):
@@ -3590,6 +4034,14 @@ class TutorialDialog(QDialog):
             "Libera la tecla Impr Pant de Recortes de Windows o abre sus ajustes")
         self.win_prtsc_btn.clicked.connect(self._on_win_prtsc_clicked)
         wrow.addWidget(self.win_prtsc_btn)
+
+        self.claim_btn = QPushButton("Dejar predeterminada…")
+        self.claim_btn.setObjectName("chip")
+        self.claim_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.claim_btn.setToolTip(
+            "Detecta apps que compiten por Impr Pant y te permite liberarlas en un clic")
+        self.claim_btn.clicked.connect(self._open_claim_dialog)
+        wrow.addWidget(self.claim_btn)
         wrow.addStretch()
         hl.addLayout(wrow)
         lay.addWidget(hk_card)
@@ -3666,9 +4118,18 @@ class TutorialDialog(QDialog):
                 return
         open_windows_prtsc_settings()
 
+    def _open_claim_dialog(self):
+        if self._app is not None:
+            self._app.open_claim_dialog(parent=self)
+        else:
+            dlg = ClaimPrtscDialog(None, parent=self)
+            dlg.exec()
+        self._refresh_dynamic()
+
     def _refresh_dynamic(self):
         mods, vk, label = get_capture_hotkey()
         self.hk_badge.setText(label)
+        conflicts = detect_capture_conflicts() if (mods == 0 and vk == VK_SNAPSHOT) else []
         if mods == 0 and vk == VK_SNAPSHOT:
             if is_windows_snipping_prtsc_enabled():
                 self.hk_sub.setText(
@@ -3676,6 +4137,12 @@ class TutorialDialog(QDialog):
                     f"liberarlo automáticamente para {APP_NAME}, o cambia la tecla arriba "
                     f"(respaldo: {BACKUP_HOTKEY[2]}).")
                 self.win_prtsc_btn.setText("Liberar Impr Pant ahora →")
+            elif conflicts:
+                names = ", ".join(c["name"] for c in conflicts[:3])
+                self.hk_sub.setText(
+                    f"Detectamos otras apps que pueden ocupar Impr Pant ({names}). "
+                    "Pulsa 'Dejar predeterminada…' para revisarlas en un solo lugar.")
+                self.win_prtsc_btn.setText("Ajustes de Windows →")
             else:
                 self.hk_sub.setText(
                     f"{APP_NAME} usa Impr Pant para reemplazar la captura de Windows "
@@ -3981,6 +4448,8 @@ class App(QObject):
         self._hotkeys_paused = False
         self._tutorial_dlg: TutorialDialog | None = None
         self._hotkey_dlg: HotkeyDialog | None = None
+        self._claim_dlg: ClaimPrtscDialog | None = None
+        self._tray_msg_kind: str = "saved"
         self._ocr_dlg: OcrResultDialog | None = None
         self._review_dlg: ReviewDialog | None = None
         self._toast: FloatingToast | None = None
@@ -4006,6 +4475,8 @@ class App(QObject):
         a3_new.triggered.connect(self.create_folder)
         self.a_hk = QAction("", menu)
         self.a_hk.triggered.connect(lambda: self.open_hotkey_dialog(None))
+        self.a_claim = QAction("Dejar Impr Pant predeterminado…", menu)
+        self.a_claim.triggered.connect(lambda: self.open_claim_dialog(None))
         a_tut = QAction("Tutorial / Configuración inicial…", menu)
         a_tut.triggered.connect(self.show_tutorial)
         a4 = QAction("Salir", menu)
@@ -4018,6 +4489,7 @@ class App(QObject):
         menu.addAction(a3_new)
         menu.addSeparator()
         menu.addAction(self.a_hk)
+        menu.addAction(self.a_claim)
         menu.addAction(a_tut)
         menu.addSeparator()
         menu.addAction(a4)
@@ -4029,7 +4501,7 @@ class App(QObject):
         self._refresh_menu()
         self.tray.show()
         self.hotkey.connect(self.capture)
-        self.tray.messageClicked.connect(self._open_last_saved)
+        self.tray.messageClicked.connect(self._on_tray_message_clicked)
         self._hk: WinHotkeys | None = None
         self._start_hotkeys()
         # Al arrancar Windows, explorer.exe puede tardar unos segundos en mostrar la bandeja;
@@ -4083,6 +4555,27 @@ class App(QObject):
             self._hotkey_dlg = None
             dlg.deleteLater()
             self._refresh_menu()
+
+    def open_claim_dialog(self, parent=None):
+        if self._claim_dlg is not None:
+            self._claim_dlg.show()
+            force_foreground_window(self._claim_dlg)
+            return
+        dlg = ClaimPrtscDialog(self, parent=parent)
+        self._claim_dlg = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._claim_dlg = None
+            dlg.deleteLater()
+            self._refresh_menu()
+
+    def _on_tray_message_clicked(self):
+        if self._tray_msg_kind == "conflict":
+            self._tray_msg_kind = "saved"
+            self.open_claim_dialog(None)
+            return
+        self._open_last_saved()
 
     def _on_hotkey_changed(self, label: str):
         self._refresh_menu()
@@ -4222,15 +4715,17 @@ class App(QObject):
         if not ok_main and mods == 0 and vk == VK_SNAPSHOT:
             ok_main = self._hk.install_prtsc_hook_fallback()
         if not ok_main and not ok_alt:
+            self._tray_msg_kind = "conflict"
             self.tray.showMessage(
                 APP_NAME,
-                f"Otro programa está usando {label}. Puedes cambiar tu tecla "
-                "desde el clic derecho en el icono de la bandeja.")
+                f"Otro programa está usando {label}. Haz clic aquí para "
+                "liberar Impr Pant en un clic o cambiar tu tecla.")
         elif not ok_main:
+            self._tray_msg_kind = "conflict"
             self.tray.showMessage(
                 APP_NAME,
-                f"No se pudo reservar {label} (otra app lo usa). Usa {bk_label} o "
-                "cambia la tecla desde el icono de la bandeja.")
+                f"No se pudo reservar {label} (otra app lo usa). Haz clic aquí "
+                f"para liberarlo o usa {bk_label}.")
 
     def _register_esc_hotkeys(self):
         if self._hk is not None:
@@ -4411,6 +4906,7 @@ class App(QObject):
 
     def _on_saved(self, path: str):
         """Muestra notificación clickeable al guardar una captura."""
+        self._tray_msg_kind = "saved"
         self._last_path = path
         name = Path(path).name
         self.tray.showMessage(
@@ -4582,9 +5078,11 @@ def main():
             while ctypes.windll.kernel32.WaitForSingleObject(_cap_event, 0xFFFFFFFF) == 0:
                 clearshot.hotkey.emit()
         threading.Thread(target=_watch_capture_event, daemon=True).start()
-    if force_tutorial or (not is_startup and clearshot.needs_tutorial()):
-        # Primera vez: mostrar tutorial interactivo con atajo y carpeta de guardado
-        QTimer.singleShot(150, clearshot.show_tutorial)
+    if force_tutorial or clearshot.needs_tutorial():
+        # Primera vez (incluso al instalar desde Microsoft Store con --startup):
+        # mostrar el asistente inicial con configuración de carpeta, tecla y conflictos.
+        delay = 2000 if (is_startup and not force_tutorial) else 150
+        QTimer.singleShot(delay, clearshot.show_tutorial)
     elif not is_startup:
         # Siguientes veces al abrir FizzShot desde Aplicaciones / Menú Inicio:
         # abrir captura de inmediato además de dejarlo en la bandeja.
