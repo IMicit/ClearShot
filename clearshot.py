@@ -1096,16 +1096,23 @@ def _prepare_clipboard_payloads(img: QImage) -> tuple[QImage, bytes, bytes]:
     if sys.platform == "win32":
         import struct
         w, h = clean.width(), clean.height()
-        bpl = clean.bytesPerLine()
         row_bytes = w * 4
-        src = memoryview(clean.constBits())
-        rows = [bytes(src[y * bpl:y * bpl + row_bytes]) for y in range(h - 1, -1, -1)]
+        flipped = (clean.flipped(Qt.Orientation.Vertical)
+                   if hasattr(clean, "flipped") else clean.mirrored(False, True))
+        fbpl = flipped.bytesPerLine()
+        fsrc = memoryview(flipped.constBits())
+        if fbpl == row_bytes:
+            pixel_bytes = bytes(fsrc[:row_bytes * h])
+        else:
+            pixel_bytes = b"".join(
+                bytes(fsrc[y * fbpl:y * fbpl + row_bytes]) for y in range(h)
+            )
         dib_hdr = struct.pack(
             "<IiiHHIIiiII",
             40, w, h, 1, 32, 0, row_bytes * h,
             clean.dotsPerMeterX(), clean.dotsPerMeterY(), 0, 0
         )
-        dib_bytes = dib_hdr + b"".join(rows)
+        dib_bytes = dib_hdr + pixel_bytes
     return clean, png_bytes, dib_bytes
 
 
@@ -1222,6 +1229,17 @@ foreach ($line in $res.Lines) { Write-Output $line.Text }
 _rapid_ocr = None
 _rapid_ocr_lock = threading.Lock()
 _rapid_ocr_failed = False
+_ocr_prewarm_started = False
+
+
+def _prewarm_ocr_async():
+    """Pre-carga RapidOCR en segundo plano al abrir la primera captura (no al iniciar
+    Windows) para mantener baja la RAM en bandeja y acelerar la primera pulsación de O."""
+    global _ocr_prewarm_started
+    if _ocr_prewarm_started or _rapid_ocr is not None or _rapid_ocr_failed:
+        return
+    _ocr_prewarm_started = True
+    threading.Thread(target=_get_rapid_ocr, daemon=True).start()
 
 
 def _get_rapid_ocr():
@@ -1238,17 +1256,39 @@ def _get_rapid_ocr():
             return None
         try:
             import logging
+            import rapidocr
             logging.getLogger("RapidOCR").setLevel(logging.ERROR)
             from rapidocr import RapidOCR
-            threads = max(1, min(4, (os.cpu_count() or 4) // 2))
+            models_dir = Path(rapidocr.__file__).resolve().parent / "models"
+            det_model = models_dir / "PP-OCRv6_det_small.onnx"
+            rec_model = models_dir / "PP-OCRv6_rec_small.onnx"
+            cpu = os.cpu_count() or 4
+            threads = max(2, min(6, cpu - 2 if cpu > 4 else cpu))
+            params = {
+                "Global.use_cls": False,
+                "Global.log_level": "error",
+                "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,
+                "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+                "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                "Det.limit_type": "max",
+                "Det.limit_side_len": 736,
+                "Det.use_dilation": False,
+                "Rec.rec_batch_num": 1,
+            }
+            if det_model.is_file():
+                params["Det.model_path"] = str(det_model)
+            if rec_model.is_file():
+                params["Rec.model_path"] = str(rec_model)
             try:
-                _rapid_ocr = RapidOCR(params={
-                    "Global.use_cls": False,
-                    "EngineConfig.onnxruntime.intra_op_num_threads": threads,
-                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-                })
+                engine = RapidOCR(params=params)
             except Exception:
-                _rapid_ocr = RapidOCR()
+                engine = RapidOCR()
+            try:
+                engine._load_det_model()
+                engine._load_rec_model()
+            except AttributeError:
+                pass
+            _rapid_ocr = engine
             return _rapid_ocr
         except Exception:
             _rapid_ocr_failed = True
@@ -1303,6 +1343,8 @@ def _reconstruct_ocr_lines(boxes, txts) -> str:
 def run_rapid_ocr(img: QImage) -> str | None:
     """Extrae texto con RapidOCR (PP-OCRv6 ONNX, 100% offline).
     Devuelve None si RapidOCR no está disponible para activar el respaldo."""
+    if img.isNull() or img.width() < 3 or img.height() < 3:
+        return ""
     engine = _get_rapid_ocr()
     if engine is None:
         return None
@@ -1311,23 +1353,22 @@ def run_rapid_ocr(img: QImage) -> str | None:
 
         work = img
         max_side = max(work.width(), work.height())
-        # Si el recorte es pequeño (ej. una sola línea, botón o URL), escalar 2x ayuda a detectar mejor
-        if work.width() < 320 or work.height() < 80:
-            scale = min(2.5, 1600.0 / max(1, max_side))
+        # Solo escalar recortes muy pequeños o reducir capturas enormes (1080p/4K)
+        if work.height() < 42 or work.width() < 140:
+            scale = min(2.0, 960.0 / max(1, max_side))
             if scale > 1.1:
                 work = work.scaled(round(work.width() * scale), round(work.height() * scale),
                                    Qt.AspectRatioMode.KeepAspectRatio,
                                    Qt.TransformationMode.SmoothTransformation)
-        elif max_side > 2000:
-            # Limitar capturas gigantes para evitar que la inferencia ONNX en CPU se arrastre
-            scale = 2000.0 / max_side
+        elif max_side > 1360:
+            scale = 1360.0 / max_side
             work = work.scaled(round(work.width() * scale), round(work.height() * scale),
                                Qt.AspectRatioMode.KeepAspectRatio,
                                Qt.TransformationMode.SmoothTransformation)
-        # Margen limpio usando el color del borde para no recortar letras pegadas a la esquina
-        pad = 24
+        # Margen limpio en BGR888 directo (evita copia e inversión RGB->BGR en Python)
+        pad = 16
         padded = QImage(work.width() + pad * 2, work.height() + pad * 2,
-                        QImage.Format.Format_RGB888)
+                        QImage.Format.Format_BGR888)
         bg_col = work.pixelColor(0, 0) if not work.isNull() else QColor("white")
         padded.fill(bg_col)
         p = QPainter(padded)
@@ -1336,8 +1377,9 @@ def run_rapid_ocr(img: QImage) -> str | None:
 
         bpl = padded.bytesPerLine()
         w, h = padded.width(), padded.height()
-        arr = np.frombuffer(padded.constBits(), dtype=np.uint8).reshape((h, bpl))[:, :w * 3]
-        bgr = arr.reshape((h, w, 3))[:, :, ::-1].copy()
+        bgr = np.frombuffer(padded.constBits(), dtype=np.uint8, count=bpl * h).reshape((h, bpl))[:, :w * 3].reshape((h, w, 3))
+        if not bgr.flags["C_CONTIGUOUS"]:
+            bgr = np.ascontiguousarray(bgr)
 
         res = engine(bgr)
         if res is None or not getattr(res, "txts", None):
@@ -1397,10 +1439,10 @@ def run_windows_ocr(img: QImage) -> str:
     p.drawImage(pad, pad, out_gray)
     p.end()
 
-    tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+    tmp = tempfile.NamedTemporaryFile(suffix=".bmp", delete=False)
     tmp.close()
     try:
-        padded.save(tmp.name, "PNG", 80)
+        padded.save(tmp.name, "BMP")
         env = os.environ.copy()
         env["CS_OCR_IMG"] = tmp.name
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1419,12 +1461,11 @@ def run_windows_ocr(img: QImage) -> str:
 
 
 def run_ocr(img: QImage) -> str:
-    """Ejecuta RapidOCR (PP-OCRv6 ONNX) y usa Windows OCR mejorado como respaldo."""
+    """Ejecuta RapidOCR (PP-OCRv6 ONNX) y solo usa Windows OCR si RapidOCR no está disponible."""
     txt = run_rapid_ocr(img)
-    if txt:
+    if txt is not None:
         return txt
-    win_txt = run_windows_ocr(img)
-    return win_txt if win_txt else (txt or "")
+    return run_windows_ocr(img)
 
 
 def decode_qr(img: QImage) -> str:
@@ -1435,31 +1476,52 @@ def decode_qr(img: QImage) -> str:
         import cv2
         import numpy as np
 
-        rgba = img.convertToFormat(QImage.Format.Format_RGBA8888)
-        w, h = rgba.width(), rgba.height()
-        bpl = rgba.bytesPerLine()
-        buf = np.frombuffer(rgba.constBits(), dtype=np.uint8, count=bpl * h)
-        buf = buf.reshape((h, bpl))[:, :w * 4].reshape((h, w, 4))
-        bgr = cv2.cvtColor(buf, cv2.COLOR_RGBA2BGR)
+        gray_img = img.convertToFormat(QImage.Format.Format_Grayscale8)
+        w, h = gray_img.width(), gray_img.height()
+        bpl = gray_img.bytesPerLine()
+        gray = np.frombuffer(gray_img.constBits(), dtype=np.uint8, count=bpl * h)
+        gray = gray.reshape((h, bpl))[:, :w]
+        if not gray.flags["C_CONTIGUOUS"]:
+            gray = np.ascontiguousarray(gray)
+
+        max_side = max(w, h)
+        if max_side > 1200:
+            scale = 1000.0 / max_side
+            work = cv2.resize(
+                gray,
+                (max(1, round(w * scale)), max(1, round(h * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+        else:
+            work = gray
+
+        # Salida rápida en < 1 ms para áreas sólidas / sin contraste
+        if float(work[::4, ::4].std()) < 8.0:
+            return ""
 
         detector = cv2.QRCodeDetector()
-        txt, _, _ = detector.detectAndDecode(bgr)
+        txt, _, _ = detector.detectAndDecode(work)
         if txt:
             return txt.strip()
 
-        ok_multi, infos, _, _ = detector.detectAndDecodeMulti(bgr)
+        ok_multi, infos, _, _ = detector.detectAndDecodeMulti(work)
         if ok_multi and infos:
             unique = list(dict.fromkeys(s.strip() for s in infos if s and s.strip()))
             if unique:
                 return "\n".join(unique)
 
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-        txt, _, _ = detector.detectAndDecode(up)
-        if txt:
-            return txt.strip()
+        if max_side > 1200:
+            txt, _, _ = detector.detectAndDecode(gray)
+            if txt:
+                return txt.strip()
 
-        inv = 255 - gray
+        if max_side < 520:
+            up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_LINEAR)
+            txt, _, _ = detector.detectAndDecode(up)
+            if txt:
+                return txt.strip()
+
+        inv = 255 - work
         txt, _, _ = detector.detectAndDecode(inv)
         if txt:
             return txt.strip()
@@ -1837,15 +1899,9 @@ class Overlay(QWidget):
         super().__init__()
         self.dpr = pixmap.devicePixelRatio()
         # Una sola copia en píxeles físicos (calidad completa): se usa para pintar,
-        # recortar, la lupa y el pixelado. No se guarda el QPixmap original.
+        # recortar, la lupa y el pixelado. Sin buffer dim duplicado (ahorra 50% RAM).
         self.img = pixmap.toImage()
         self.img.setDevicePixelRatio(1.0)
-        # Fondo oscurecido precalculado UNA vez (antes se oscurecía en cada cuadro)
-        self.dim = self.img.copy()
-        q = QPainter(self.dim)
-        q.fillRect(self.dim.rect(), QColor(0, 0, 0, 120))
-        q.end()
-        self.dim.setDevicePixelRatio(self.dpr)
         self._layer: QImage | None = None      # caché de anotaciones terminadas
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint |
                             Qt.WindowType.WindowStaysOnTopHint |
@@ -2417,19 +2473,35 @@ class Overlay(QWidget):
             r = QRectF(a["p1"], a["p2"]).normalized()
         return r.adjusted(-m, -m, m, m)
 
-    def paintEvent(self, _):
-        # Qt recorta automáticamente al área sucia: si solo cambió la lupa,
-        # solo se procesan esos píxeles.
+    def paintEvent(self, ev):
+        # Pinta solo la porción física del área sucia y oscurece por franjas
+        # exteriores sin solapamiento (evita duplicar la captura entera en RAM).
+        dirty = ev.rect().intersected(self.rect())
+        if dirty.isEmpty():
+            return
         p = QPainter(self)
-        p.drawImage(QPointF(0, 0), self.dim)
+        d_src = QRectF(dirty.x() * self.dpr, dirty.y() * self.dpr,
+                       dirty.width() * self.dpr, dirty.height() * self.dpr)
+        p.drawImage(QRectF(dirty), self.img, d_src)
+        dim_col = QColor(0, 0, 0, 120)
+        if not self.sel:
+            p.fillRect(dirty, dim_col)
+        else:
+            s = self.sel
+            W, H = self.width(), self.height()
+            for band in (
+                QRect(0, 0, W, s.top()),
+                QRect(0, s.bottom() + 1, W, H - s.bottom() - 1),
+                QRect(0, s.top(), s.left(), s.height()),
+                QRect(s.right() + 1, s.top(), W - s.right() - 1, s.height()),
+            ):
+                r = band.intersected(dirty)
+                if not r.isEmpty():
+                    p.fillRect(r, dim_col)
         p.setRenderHints(QPainter.RenderHint.Antialiasing |
                          QPainter.RenderHint.TextAntialiasing)
         if self.sel:
             s = self.sel
-            src = QRectF(s.x() * self.dpr, s.y() * self.dpr,
-                         s.width() * self.dpr, s.height() * self.dpr)
-            # Sin SmoothPixmapTransform al dibujar la captura 1:1 para mantener texto nítido
-            p.drawImage(QRectF(s), self.img, src)
             # Sin clip: las anotaciones pueden extenderse fuera del área seleccionada
             if self.annots:
                 p.drawImage(self._move_offset, self._annot_layer())
@@ -4778,6 +4850,7 @@ class App(QObject):
         self.overlay.show()
         force_foreground_window(self.overlay)
         QTimer.singleShot(30, lambda: force_foreground_window(self.overlay) if self.overlay else None)
+        QTimer.singleShot(60, _prewarm_ocr_async)
 
     def _on_overlay_settings(self, action: str):
         """Abre ajustes, tecla, carpeta o tutorial al salir del overlay sin bloquearlo."""
@@ -5038,6 +5111,7 @@ def main():
     _cap_event = None
     lock = None
     force_tutorial = "--tutorial" in sys.argv
+    is_dev = "--dev" in sys.argv
     is_startup = ("--startup" in sys.argv) or (not force_tutorial and _is_windows_session_startup())
     if sys.platform == "win32":
         import ctypes
@@ -5057,15 +5131,17 @@ def main():
                 old_lock.unlink()
         except OSError:
             pass
-        _cap_event = k32.CreateEventW(None, False, False, "Local\\ClearShot_Capture_Event")
+        suffix = "_Dev" if is_dev else ""
+        _cap_event = k32.CreateEventW(None, False, False, f"Local\\ClearShot_Capture_Event{suffix}")
         _win_mutex = k32.CreateMutexW(
-            None, False, "Local\\ClearShot_SingleInstance_Mutex")
+            None, False, f"Local\\ClearShot_SingleInstance_Mutex{suffix}")
         if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS: ya está corriendo en la bandeja
             if not is_startup and _cap_event:
                 k32.SetEvent(_cap_event)       # avisar a la instancia activa que abra captura
             sys.exit(0)
     else:
-        lock = QLockFile(QDir.temp().filePath("clearshot.lock"))
+        lock_name = "clearshot_dev.lock" if is_dev else "clearshot.lock"
+        lock = QLockFile(QDir.temp().filePath(lock_name))
         lock.setStaleLockTime(0)
         if not lock.tryLock(100):
             sys.exit(0)

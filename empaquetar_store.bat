@@ -42,7 +42,7 @@ echo.
 echo [2/3] Compilando ClearShot.exe comercial (100%% LGPLv3 + PerMonitorV2 + RapidOCR offline)...
 if exist icon.ico del /q icon.ico
 %PY% clearshot.py --make-icon icon.ico
-%PY% -m PyInstaller --noconsole --onedir --noupx --clean --noconfirm --name ClearShot --manifest store\clearshot.exe.manifest --collect-data rapidocr --hidden-import rapidocr --hidden-import onnxruntime --exclude-module PyQt6 --exclude-module pynput --exclude-module torch --exclude-module paddle --exclude-module openvino --exclude-module matplotlib --exclude-module scipy --exclude-module tkinter --exclude-module numba --exclude-module llvmlite --exclude-module pandas --exclude-module lxml --exclude-module sympy --exclude-module IPython --exclude-module pytest --exclude-module tzdata --icon icon.ico clearshot.py
+%PY% -m PyInstaller --noconsole --onedir --noupx --clean --noconfirm --name ClearShot --manifest store\clearshot.exe.manifest --collect-data rapidocr --hidden-import rapidocr --hidden-import onnxruntime --exclude-module PyQt6 --exclude-module pynput --exclude-module torch --exclude-module paddle --exclude-module openvino --exclude-module matplotlib --exclude-module scipy --exclude-module tkinter --exclude-module numba --exclude-module llvmlite --exclude-module pandas --exclude-module lxml --exclude-module sympy --exclude-module IPython --exclude-module pytest --exclude-module tzdata --exclude-module setuptools --icon icon.ico clearshot.py
 if errorlevel 1 goto error
 
 echo.
