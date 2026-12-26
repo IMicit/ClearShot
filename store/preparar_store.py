@@ -13,10 +13,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import clearshot as cs  # noqa: E402
-from clearshot import (ACCENT, BEAUTIFY_THEMES, QApplication, QColor, QFont,  # noqa: E402
-                       QImage, QLinearGradient, QPainter, QPainterPath, QPen,
-                       QPointF, QPolygonF, QRect, QRectF, Qt, apply_beautifier,
+from clearshot import (ACCENT, QApplication, QColor, QFont, QFontMetrics,  # noqa: E402
+                       QGuiApplication, QImage, QLabel, QLinearGradient,
+                       QPainter, QPainterPath, QPen, QPixmap, QPoint, QPointF,
+                       QPushButton, QRect, QRectF, Qt,
                        draw_icon, tool_icon)
+try:
+    from PySide6.QtGui import QRadialGradient
+except ImportError:
+    from PyQt6.QtGui import QRadialGradient
 
 STORE_DIR = ROOT / "store"
 ASSETS_DIR = STORE_DIR / "assets"
@@ -47,853 +52,910 @@ def generate_store_icons():
     make_logo_tile(300, 300, 280).save(str(ASSETS_DIR / "StoreListing_300x300.png"), "PNG")
 
 
-def _draw_taskbar(p: QPainter, w: int, h: int):
-    """Barra de tareas limpia de Windows 11."""
-    tb = QRectF(0, h - 52, w, 52)
-    p.setBrush(QColor(22, 24, 30, 245))
-    p.setPen(QPen(QColor("#333845"), 1))
-    p.drawRect(tb)
-    start_x = (w - 220) // 2
-    for row in (0, 1):
-        for col in (0, 1):
-            p.setBrush(QColor("#0078d4"))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.drawRect(QRectF(start_x + col * 10, h - 38 + row * 10, 8, 8))
-    p.setPen(QPen(QColor("#94a3b8"), 1.8))
+# ============================================================ helpers editoriales
+BG_DARK = "#0b0e17"
+GOLD = "#fde047"
+MINT = "#34d399"
+SLATE_LIGHT = "#f8fafc"
+SLATE_MUTED = "#94a3b8"
+
+
+def _grab_widget(w, size: tuple[int, int] | None = None) -> QPixmap:
+    """Renderiza un widget REAL de FizzShot fuera de pantalla con layout y estilos aplicados."""
+    w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    if size is not None:
+        w.resize(size[0], size[1])
+    w.ensurePolished()
+    if w.layout() is not None:
+        w.layout().activate()
+    w.show()
+    QApplication.processEvents()
+    pm = w.grab()
+    w.hide()
+    return pm
+
+
+def _draw_editorial_bg(p: QPainter, w: int, h: int, glow_hex: str = "#7C4DFF"):
+    """Fondo oscuro editorial actual de FizzShot (estilo cover_10 / carousel_01)."""
+    p.fillRect(0, 0, w, h, QColor(BG_DARK))
+
+    # Franjas verticales muy sutiles (textura editorial limpia, sin estilo neón IA)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 255, 255, 4))
+    for x in range(0, w, 44):
+        p.drawRect(x, 0, 1, h)
+
+    # Foco radial tenue detrás del contenido
+    glow = QColor(glow_hex)
+    glow.setAlpha(34)
+    fade = QColor(glow_hex)
+    fade.setAlpha(0)
+    rg = QRadialGradient(QPointF(w * 0.5, h * 0.56), w * 0.48)
+    rg.setColorAt(0.0, glow)
+    rg.setColorAt(1.0, fade)
+    p.fillRect(0, 0, w, h, rg)
+
+
+def _draw_editorial_header(
+    p: QPainter,
+    w: int,
+    pill_text: str,
+    pill_accent: str,
+    title_left: str,
+    title_accent: str,
+    subtitle: str,
+):
+    """Cabecera editorial centrada con márgenes seguros (>= 140 px por lado)."""
+    safe_w = w - 280
+
+    # Píldora compacta superior
+    fp = QFont("Segoe UI")
+    fp.setPixelSize(13)
+    fp.setBold(True)
+    fp.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.9)
+    p.setFont(fp)
+    fmp = QFontMetrics(fp)
+    pw = fmp.horizontalAdvance(pill_text) + 34
+    ph = 30
+    pr = QRectF((w - pw) / 2, 28, pw, ph)
+    p.setBrush(QColor("#141b2d"))
+    acc = QColor(pill_accent)
+    acc_border = QColor(acc)
+    acc_border.setAlpha(150)
+    p.setPen(QPen(acc_border, 1.3))
+    p.drawRoundedRect(pr, ph / 2, ph / 2)
+    p.setPen(acc)
+    p.drawText(pr, Qt.AlignmentFlag.AlignCenter, pill_text)
+
+    # Titular bicolor centrado (blanco + acento dorado/menta), ajustado al ancho seguro
+    size = 44
+    while size >= 28:
+        ft = QFont("Segoe UI")
+        ft.setPixelSize(size)
+        ft.setBold(True)
+        fmt = QFontMetrics(ft)
+        lw = fmt.horizontalAdvance(title_left)
+        rw = fmt.horizontalAdvance(title_accent)
+        if lw + rw <= safe_w:
+            break
+        size -= 2
+
+    p.setFont(ft)
+    total_w = lw + rw
+    tx = (w - total_w) / 2
+    ty = 72
+    th = fmt.height() + 6
+    p.setPen(QColor(SLATE_LIGHT))
+    p.drawText(QRectF(tx, ty, lw + 4, th), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_left)
+    p.setPen(QColor(pill_accent))
+    p.drawText(QRectF(tx + lw, ty, rw + 4, th), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_accent)
+
+    # Subtítulo limpio
+    fs = QFont("Segoe UI")
+    fs.setPixelSize(18)
+    p.setFont(fs)
+    p.setPen(QColor(SLATE_MUTED))
+    p.drawText(QRectF(140, 134, safe_w, 34), Qt.AlignmentFlag.AlignCenter, subtitle)
+
+
+def _draw_shadow(p: QPainter, rect: QRectF, rad: float, layers: int = 8, max_alpha: int = 44):
+    p.setPen(Qt.PenStyle.NoPen)
+    for i in range(layers, 0, -1):
+        spread = i * 2.8
+        dy = i * 1.8
+        alpha = int(max_alpha * (layers + 1 - i) / (layers * 2.2))
+        p.setBrush(QColor(0, 0, 0, alpha))
+        p.drawRoundedRect(rect.adjusted(-spread, -spread * 0.4 + dy, spread, spread + dy), rad + spread * 0.4, rad + spread * 0.4)
+
+
+def _draw_viewport_frame(p: QPainter, rect: QRectF, content: QPixmap, rad: float = 14.0):
+    """Dibuja un contenedor elegante para incrustar un widget/escritorio real."""
+    _draw_shadow(p, rect, rad)
+
+    p.save()
+    clip = QPainterPath()
+    clip.addRoundedRect(rect, rad, rad)
+    p.setClipPath(clip)
+    p.drawPixmap(rect, content, QRectF(content.rect()))
+    p.restore()
+
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawEllipse(QPointF(start_x + 48, h - 26), 6, 6)
-    p.drawLine(start_x + 52, h - 22, start_x + 58, h - 16)
-    # Chrome-like browser icon
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#38bdf8"))
-    p.drawEllipse(QPointF(start_x + 92, h - 26), 12, 12)
-    p.setBrush(QColor("#ffffff"))
-    p.drawEllipse(QPointF(start_x + 92, h - 26), 5, 5)
-    # FizzShot active icon
-    p.drawPixmap(start_x + 124, h - 40, draw_icon(28))
-    p.setBrush(QColor(ACCENT))
-    p.drawRoundedRect(QRectF(start_x + 132, h - 8, 12, 3), 1.5, 1.5)
-    # WhatsApp-like green chat icon
-    p.setBrush(QColor("#25d366"))
-    p.drawEllipse(QPointF(start_x + 178, h - 26), 12, 12)
-    p.setBrush(QColor("white"))
-    p.drawRoundedRect(QRectF(start_x + 172, h - 30, 12, 8), 3, 3)
+    p.setPen(QPen(QColor("#263044"), 1.5))
+    p.drawRoundedRect(rect, rad, rad)
 
 
-def _draw_wallpaper(p: QPainter, w: int, h: int, style: str = "blue"):
-    grad = QLinearGradient(0, 0, w, h)
-    if style == "blue":
-        grad.setColorAt(0.0, QColor("#0f172a"))
-        grad.setColorAt(0.55, QColor("#1e293b"))
-        grad.setColorAt(1.0, QColor("#1e1b4b"))
-    elif style == "warm":
-        grad.setColorAt(0.0, QColor("#14111f"))
-        grad.setColorAt(0.5, QColor("#1f1633"))
-        grad.setColorAt(1.0, QColor("#0f172a"))
+def _draw_mini_desktop_bg(p: QPainter, w: int, h: int, tint: str = "slate"):
+    """Escritorio minimalista y creíble (sin exageraciones) para servir de fondo real."""
+    g = QLinearGradient(0, 0, w, h)
+    if tint == "slate":
+        g.setColorAt(0.0, QColor("#182030"))
+        g.setColorAt(0.55, QColor("#1f293c"))
+        g.setColorAt(1.0, QColor("#151c2c"))
     else:
-        grad.setColorAt(0.0, QColor("#0c1220"))
-        grad.setColorAt(0.5, QColor("#172033"))
-        grad.setColorAt(1.0, QColor("#111827"))
-    p.fillRect(0, 0, w, h, grad)
+        g.setColorAt(0.0, QColor("#111726"))
+        g.setColorAt(1.0, QColor("#1b2236"))
+    p.fillRect(0, 0, w, h, g)
 
-
-def _draw_browser_frame(p: QPainter, rect: QRectF, url: str, tab_title: str, dark: bool = False):
-    """Dibuja una ventana de navegador realista (Edge/Chrome en Windows 11)."""
+    # Barra de tareas minimalista de Windows 11
+    tb_h = 42
+    p.setBrush(QColor(15, 19, 28, 228))
+    p.setPen(QPen(QColor(255, 255, 255, 20), 1))
+    p.drawRect(QRectF(0, h - tb_h, w, tb_h))
+    sx = w / 2 - 96
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 110))
-    p.drawRoundedRect(rect.adjusted(0, 12, 0, 12), 12, 12)
+    for r in (0, 1):
+        for c in (0, 1):
+            p.setBrush(QColor("#38bdf8"))
+            p.drawRect(QRectF(sx + c * 9, h - 29 + r * 9, 7, 7))
+    p.setBrush(QColor("#334155"))
+    p.drawRoundedRect(QRectF(sx + 34, h - 30, 88, 18), 9, 9)
+    p.drawPixmap(int(sx + 138), int(h - 33), draw_icon(24))
+    p.setBrush(QColor(ACCENT))
+    p.drawRoundedRect(QRectF(sx + 145, h - 6, 10, 2.5), 1, 1)
+    p.setBrush(QColor("#22c55e"))
+    p.drawEllipse(QPointF(sx + 184, h - 21), 10, 10)
 
-    bg_body = QColor("#181a20") if dark else QColor("#f8fafc")
-    bg_top = QColor("#20232b") if dark else QColor("#e2e8f0")
-    bg_bar = QColor("#262a34") if dark else QColor("#ffffff")
+
+def _draw_browser_shell(p: QPainter, rect: QRectF, url: str, tab_title: str, dark: bool = False):
+    bg_body = QColor("#151922") if dark else QColor("#f8fafc")
+    bg_top = QColor("#1d2330") if dark else QColor("#e2e8f0")
+    bg_bar = QColor("#222938") if dark else QColor("#ffffff")
     txt_col = QColor("#e2e8f0") if dark else QColor("#0f172a")
-    sub_col = QColor("#94a3b8") if dark else QColor("#475569")
+    sub_col = QColor("#94a3b8") if dark else QColor("#64748b")
+    border_col = QColor("#2d364a") if dark else QColor("#cbd5e1")
+
+    _draw_shadow(p, rect, 12, layers=5, max_alpha=34)
 
     p.setBrush(bg_body)
-    p.setPen(QPen(QColor("#334155") if dark else QColor("#cbd5e1"), 1.5))
+    p.setPen(QPen(border_col, 1.2))
     p.drawRoundedRect(rect, 12, 12)
 
-    # Barra de pestañas
+    p.save()
+    clip = QPainterPath()
+    clip.addRoundedRect(rect, 12, 12)
+    p.setClipPath(clip)
+
+    # Tabs
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(bg_top)
-    p.drawRoundedRect(QRectF(rect.x(), rect.y(), rect.width(), 44), 12, 12)
-    p.drawRect(QRectF(rect.x(), rect.y() + 24, rect.width(), 20))
-
-    # Pestaña activa
-    tab_r = QRectF(rect.x() + 14, rect.y() + 8, 290, 36)
+    p.drawRect(QRectF(rect.x(), rect.y(), rect.width(), 38))
+    tab = QRectF(rect.x() + 12, rect.y() + 6, 250, 32)
     p.setBrush(bg_bar)
-    p.drawRoundedRect(tab_r, 8, 8)
-    p.drawRect(QRectF(tab_r.x(), tab_r.y() + 20, tab_r.width(), 16))
+    p.drawRoundedRect(tab, 7, 7)
+    p.drawRect(QRectF(tab.x(), tab.y() + 18, tab.width(), 14))
     p.setBrush(QColor(ACCENT))
-    p.drawEllipse(QPointF(tab_r.x() + 20, tab_r.y() + 18), 6, 6)
-    ft = QFont("Segoe UI", 10)
+    p.drawEllipse(QPointF(tab.x() + 18, tab.y() + 16), 5, 5)
+    ft = QFont("Segoe UI")
+    ft.setPixelSize(12)
     ft.setBold(True)
     p.setFont(ft)
     p.setPen(txt_col)
-    p.drawText(QRectF(tab_r.x() + 34, tab_r.y(), tab_r.width() - 44, 34),
-               Qt.AlignmentFlag.AlignVCenter, tab_title)
+    p.drawText(QRectF(tab.x() + 30, tab.y(), tab.width() - 38, 30), Qt.AlignmentFlag.AlignVCenter, tab_title)
 
-    # Controles Windows a la derecha
-    rx = rect.right() - 125
-    ry = rect.y() + 20
-    p.setPen(QPen(sub_col, 1.4))
-    p.drawLine(int(rx), int(ry), int(rx + 12), int(ry))
-    p.drawRect(int(rx + 42), int(ry - 6), 11, 11)
-    p.drawLine(int(rx + 84), int(ry - 6), int(rx + 95), int(ry + 5))
-    p.drawLine(int(rx + 95), int(ry - 6), int(rx + 84), int(ry + 5))
-
-    # Barra de direcciones
-    addr_bg = QRectF(rect.x(), rect.y() + 44, rect.width(), 46)
+    # Address bar
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(bg_bar)
-    p.drawRect(addr_bg)
-    p.setPen(QPen(QColor("#334155") if dark else QColor("#e2e8f0"), 1))
-    p.drawLine(int(rect.x()), int(rect.y() + 90), int(rect.right()), int(rect.y() + 90))
+    p.drawRect(QRectF(rect.x(), rect.y() + 38, rect.width(), 40))
+    p.setPen(QPen(border_col, 1))
+    p.drawLine(QPointF(rect.x(), rect.y() + 78), QPointF(rect.right(), rect.y() + 78))
 
-    url_pill = QRectF(rect.x() + 96, rect.y() + 52, rect.width() - 190, 30)
+    pill = QRectF(rect.x() + 20, rect.y() + 45, rect.width() - 40, 26)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#181a20") if dark else QColor("#f1f5f9"))
-    p.drawRoundedRect(url_pill, 15, 15)
-    fu = QFont("Segoe UI", 10)
+    p.setBrush(QColor("#141923") if dark else QColor("#f1f5f9"))
+    p.drawRoundedRect(pill, 13, 13)
+    fu = QFont("Segoe UI")
+    fu.setPixelSize(12)
     p.setFont(fu)
     p.setPen(sub_col)
-    p.drawText(url_pill.adjusted(18, 0, -12, 0), Qt.AlignmentFlag.AlignVCenter, f"🔒  {url}")
+    p.drawText(pill.adjusted(14, 0, -14, 0), Qt.AlignmentFlag.AlignVCenter, url)
+    p.restore()
 
 
-def _draw_fizzshot_toolbar(p: QPainter, cx: float, y: float, is_en: bool):
-    """Dibuja la barra flotante real de FizzShot debajo de la selección."""
-    bw, bh = 790, 56
-    r = QRectF(cx - bw / 2, y, bw, bh)
+# ============================================================ escenas reales
+def _build_invoice_scene(w: int, h: int, is_en: bool) -> tuple[QPixmap, dict]:
+    """Escena de escritorio con factura/reserva limpia para demostrar el Overlay real."""
+    pm = QPixmap(w, h)
+    p = QPainter(pm)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
+    _draw_mini_desktop_bg(p, w, h)
+
+    win = QRectF(120, 62, w - 240, h - 134)
+    _draw_browser_shell(
+        p, win,
+        "aerostay.app/bookings/AERO-8492-XZ",
+        "Booking Confirmed" if is_en else "Reserva Confirmada",
+        dark=False,
+    )
+
+    body_y = win.y() + 78
+    # Header bar inside page
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 130))
-    p.drawRoundedRect(r.adjusted(0, 6, 0, 6), 14, 14)
-    p.setBrush(QColor("#1b1d24"))
-    p.setPen(QPen(QColor("#3c4257"), 1.5))
-    p.drawRoundedRect(r, 14, 14)
-
-    tools = ["pen", "line", "arrow", "rect", "ellipse", "marker", "text", "step", "mosaic"]
-    x = r.x() + 14
-    for idx, tkey in enumerate(tools):
-        btn_r = QRectF(x, r.y() + 10, 36, 36)
-        if tkey in ("arrow", "mosaic"):
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(ACCENT) if tkey == "arrow" else QColor("#2c303b"))
-            p.drawRoundedRect(btn_r, 8, 8)
-        ic = tool_icon(tkey)
-        pm = ic.pixmap(20, 20)
-        p.drawPixmap(int(btn_r.x() + 8), int(btn_r.y() + 8), pm)
-        x += 42
-
-    # Separador
-    p.setPen(QPen(QColor("#3c4257"), 1.2))
-    p.drawLine(int(x + 4), int(r.y() + 12), int(x + 4), int(r.bottom() - 12))
-    x += 16
-
-    # Swatches de color
-    for col in ("#ff3b30", "#ffcc00", "#34c759", "#00c2e0", "#7C4DFF"):
-        p.setPen(QPen(QColor("white"), 1.5) if col == "#ffcc00" else Qt.PenStyle.NoPen)
-        p.setBrush(QColor(col))
-        p.drawEllipse(QPointF(x + 9, r.center().y()), 8, 8)
-        x += 24
-
-    x += 10
-    # Botón Copiar (morado)
-    copy_r = QRectF(x, r.y() + 10, 114, 36)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(ACCENT))
-    p.drawRoundedRect(copy_r, 9, 9)
-    fb = QFont("Segoe UI", 11)
-    fb.setBold(True)
-    p.setFont(fb)
-    p.setPen(QColor("white"))
-    p.drawText(copy_r, Qt.AlignmentFlag.AlignCenter, "Copy (Enter)" if is_en else "Copiar")
-
-    # Botón Guardar (verde)
-    save_r = QRectF(copy_r.right() + 8, r.y() + 10, 110, 36)
-    p.setBrush(QColor("#16a34a"))
-    p.drawRoundedRect(save_r, 9, 9)
-    p.drawText(save_r, Qt.AlignmentFlag.AlignCenter, "Save PNG" if is_en else "Guardar")
-
-
-def _draw_banner_header(p: QPainter, title: str, subtitle: str, badge_text: str = ""):
-    r = QRectF(0, 0, 1920, 124)
-    p.setPen(Qt.PenStyle.NoPen)
-    bg = QLinearGradient(0, 0, 1920, 0)
-    bg.setColorAt(0.0, QColor(14, 17, 26, 245))
-    bg.setColorAt(1.0, QColor(28, 22, 52, 245))
-    p.setBrush(bg)
-    p.drawRect(r)
-    p.setPen(QPen(QColor(124, 77, 255, 120), 2))
-    p.drawLine(0, 123, 1920, 123)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawPixmap(48, 24, draw_icon(76))
-    ft = QFont("Segoe UI", 26)
-    ft.setBold(True)
-    p.setFont(ft)
-    p.setPen(QColor("white"))
-    p.drawText(QRectF(144, 18, 1460, 48), Qt.AlignmentFlag.AlignVCenter, title)
-    fs = QFont("Segoe UI", 15)
-    p.setFont(fs)
-    p.setPen(QColor("#38bdf8"))
-    p.drawText(QRectF(144, 68, 1500, 36), Qt.AlignmentFlag.AlignVCenter, subtitle)
-    if badge_text:
-        br = QRectF(1624, 36, 248, 48)
-        p.setBrush(QColor(ACCENT))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(br, 24, 24)
-        fb = QFont("Segoe UI", 13)
-        fb.setBold(True)
-        p.setFont(fb)
-        p.setPen(QColor("white"))
-        p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge_text)
-
-
-def _draw_webpage_order_content(p: QPainter, win: QRectF, is_en: bool):
-    """Dibuja una página web realista de reserva/pedido online dentro del navegador."""
-    x0 = win.x() + 56
-    y0 = win.y() + 116
-    cw = win.width() - 112
-
-    # Header de la tienda
-    f_logo = QFont("Segoe UI", 18)
-    f_logo.setBold(True)
-    p.setFont(f_logo)
-    p.setPen(QColor("#0f172a"))
-    p.drawText(QRectF(x0, y0, 560, 36), Qt.AlignmentFlag.AlignVCenter,
-               "AeroStay · Booking Confirmed" if is_en else "AeroStay · Reserva Confirmada")
-
-    # Badge verde confirmado
-    b_ok = QRectF(x0 + cw - 190, y0 + 2, 190, 34)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#dcfce7"))
-    p.drawRoundedRect(b_ok, 17, 17)
-    fb = QFont("Segoe UI", 11)
-    fb.setBold(True)
-    p.setFont(fb)
-    p.setPen(QColor("#15803d"))
-    p.drawText(b_ok, Qt.AlignmentFlag.AlignCenter, "✓ Paid & Confirmed" if is_en else "✓ Pagado y Confirmado")
-
-    # Tarjeta principal blanca del pedido
-    card = QRectF(x0, y0 + 54, cw, 470)
     p.setBrush(QColor("#ffffff"))
-    p.setPen(QPen(QColor("#e2e8f0"), 1.5))
-    p.drawRoundedRect(card, 14, 14)
+    p.drawRect(QRectF(win.x() + 1, body_y, win.width() - 2, 66))
+    p.setPen(QPen(QColor("#e2e8f0"), 1))
+    p.drawLine(QPointF(win.x(), body_y + 66), QPointF(win.right(), body_y + 66))
 
-    # Columna izquierda: Detalles del viaje/compra
-    fh = QFont("Segoe UI", 16)
+    fh = QFont("Segoe UI")
+    fh.setPixelSize(22)
     fh.setBold(True)
     p.setFont(fh)
     p.setPen(QColor("#0f172a"))
-    p.drawText(QRectF(card.x() + 34, card.y() + 28, 620, 36), Qt.AlignmentFlag.AlignVCenter,
-               "Boutique Hotel Central · 3 Nights" if is_en else "Hotel Boutique Central · 3 Noches")
+    p.drawText(QRectF(win.x() + 44, body_y, 700, 66), Qt.AlignmentFlag.AlignVCenter,
+               "AeroStay · Booking Confirmed" if is_en else "AeroStay · Reserva Confirmada")
 
-    fsub = QFont("Segoe UI", 12)
-    p.setFont(fsub)
-    p.setPen(QColor("#475569"))
-    rows_l = [
-        ("Booking Code:", "AERO-8492-XZ"),
-        ("Check-in / Check-out:", "Fri, Oct 16  →  Mon, Oct 19"),
-        ("Guest Name:", "Sofia Martinez"),
-        ("Private Email:", "sofia.martinez.92@gmail.com"),
-        ("Card Charged:", "VISA  ••••  ••••  ••••  4829"),
-    ] if is_en else [
-        ("Código de reserva:", "AERO-8492-XZ"),
-        ("Entrada / Salida:", "Vie 16 Oct  →  Lun 19 Oct"),
-        ("Titular:", "Sofía Martínez"),
-        ("Correo privado:", "sofia.martinez.92@gmail.com"),
-        ("Tarjeta cobrada:", "VISA  ••••  ••••  ••••  4829"),
+    badge = QRectF(win.right() - 210, body_y + 18, 168, 30)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#dcfce7"))
+    p.drawRoundedRect(badge, 15, 15)
+    fb = QFont("Segoe UI")
+    fb.setPixelSize(12)
+    fb.setBold(True)
+    p.setFont(fb)
+    p.setPen(QColor("#15803d"))
+    p.drawText(badge, Qt.AlignmentFlag.AlignCenter, "✓ Paid" if is_en else "✓ Pagado")
+
+    # Left card: details (with sensitive email & card to pixelate with REAL mosaic tool!)
+    lx, ly = win.x() + 44, body_y + 98
+    fsec = QFont("Segoe UI")
+    fsec.setPixelSize(19)
+    fsec.setBold(True)
+    p.setFont(fsec)
+    p.setPen(QColor("#0f172a"))
+    p.drawText(QPointF(lx, ly + 22), "Hotel Boutique Central · 3 nights" if is_en else "Hotel Boutique Central · 3 noches")
+
+    rows = [
+        ("Booking ID" if is_en else "Código de reserva", "AERO-8492-XZ"),
+        ("Check-in / out" if is_en else "Entrada / Salida", "Oct 16 – Oct 19" if is_en else "16 Oct – 19 Oct"),
+        ("Guest" if is_en else "Titular", "Sofía Martínez"),
+        ("Private email" if is_en else "Correo privado", "sofia.martinez@correo-privado.cl"),
+        ("Card charged" if is_en else "Tarjeta cobrada", "4532  8910  4421  7784"),
     ]
-    for i, (k, v) in enumerate(rows_l):
-        ry = card.y() + 92 + i * 62
+    fl = QFont("Segoe UI")
+    fl.setPixelSize(15)
+    fv = QFont("Segoe UI")
+    fv.setPixelSize(15)
+    fv.setBold(True)
+    ry = ly + 72
+    sensitive_rects = []
+    for idx, (lbl, val) in enumerate(rows):
+        p.setFont(fl)
         p.setPen(QColor("#64748b"))
-        p.setFont(QFont("Segoe UI", 12))
-        p.drawText(QRectF(card.x() + 34, ry, 230, 34), Qt.AlignmentFlag.AlignVCenter, k)
-        fv = QFont("Segoe UI", 13)
-        fv.setBold(True)
+        p.drawText(QPointF(lx, ry), lbl)
         p.setFont(fv)
         p.setPen(QColor("#0f172a"))
-        p.drawText(QRectF(card.x() + 265, ry, 420, 34), Qt.AlignmentFlag.AlignVCenter, v)
+        p.drawText(QPointF(lx + 210, ry), val)
+        if idx in (3, 4):
+            sensitive_rects.append(QRectF(lx + 204, ry - 20, 300, 28))
+        p.setPen(QPen(QColor("#f1f5f9"), 1))
+        p.drawLine(QPointF(lx, ry + 18), QPointF(lx + 650, ry + 18))
+        ry += 56
 
-    # Columna derecha: Resumen de precio
-    summary = QRectF(card.right() - 410, card.y() + 30, 376, 390)
-    p.setBrush(QColor("#f8fafc"))
-    p.setPen(QPen(QColor("#e2e8f0"), 1.5))
-    p.drawRoundedRect(summary, 12, 12)
-    p.setFont(fh)
+    # Right summary card
+    card = QRectF(win.right() - 410, body_y + 98, 366, 316)
+    p.setPen(QPen(QColor("#e2e8f0"), 1.2))
+    p.setBrush(QColor("#ffffff"))
+    p.drawRoundedRect(card, 12, 12)
+    p.setFont(fsec)
     p.setPen(QColor("#0f172a"))
-    p.drawText(QRectF(summary.x() + 24, summary.y() + 22, 320, 34), Qt.AlignmentFlag.AlignVCenter,
-               "Price Summary" if is_en else "Resumen de Pago")
-
-    price_rows = [
-        ("3 nights × $115", "$345.00"),
-        ("Taxes & fees", "$34.00"),
-        ("Weekend discount", "-$30.00"),
-    ] if is_en else [
-        ("3 noches × $115", "$345.00"),
-        ("Impuestos y tasas", "$34.00"),
-        ("Descuento fin de semana", "-$30.00"),
+    p.drawText(QPointF(card.x() + 26, card.y() + 42), "Payment Summary" if is_en else "Resumen de Pago")
+    items = [
+        ("3 nights × $115" if is_en else "3 noches × $115", "$345.00", "#334155"),
+        ("Taxes & fees" if is_en else "Impuestos y tasas", "$34.00", "#334155"),
+        ("Weekend discount" if is_en else "Descuento", "-$30.00", "#16a34a"),
     ]
-    for i, (lbl, amt) in enumerate(price_rows):
-        ry = summary.y() + 82 + i * 52
-        p.setFont(QFont("Segoe UI", 12))
-        p.setPen(QColor("#475569"))
-        p.drawText(QRectF(summary.x() + 24, ry, 230, 30), Qt.AlignmentFlag.AlignVCenter, lbl)
-        p.setPen(QColor("#16a34a") if amt.startswith("-") else QColor("#0f172a"))
-        p.drawText(QRectF(summary.x() + 230, ry, 120, 30),
-                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, amt)
+    sy = card.y() + 94
+    for lbl, val, col in items:
+        p.setFont(fl)
+        p.setPen(QColor("#64748b"))
+        p.drawText(QPointF(card.x() + 26, sy), lbl)
+        p.setFont(fv)
+        p.setPen(QColor(col))
+        p.drawText(QRectF(card.x() + 200, sy - 18, 140, 24), Qt.AlignmentFlag.AlignRight, val)
+        sy += 48
 
-    p.setPen(QPen(QColor("#cbd5e1"), 1.5))
-    p.drawLine(int(summary.x() + 24), int(summary.y() + 258), int(summary.right() - 24), int(summary.y() + 258))
-
-    ftot = QFont("Segoe UI", 17)
+    p.setPen(QPen(QColor("#e2e8f0"), 1.2))
+    p.drawLine(QPointF(card.x() + 26, card.y() + 228), QPointF(card.right() - 26, card.y() + 228))
+    ftot = QFont("Segoe UI")
+    ftot.setPixelSize(22)
     ftot.setBold(True)
     p.setFont(ftot)
     p.setPen(QColor("#0f172a"))
-    p.drawText(QRectF(summary.x() + 24, summary.y() + 278, 160, 40), Qt.AlignmentFlag.AlignVCenter, "Total")
-    p.setPen(QColor("#7C4DFF"))
-    p.drawText(QRectF(summary.x() + 180, summary.y() + 278, 170, 40),
-               Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "$349.00")
+    p.drawText(QPointF(card.x() + 26, card.y() + 276), "Total")
+    p.setPen(QColor(ACCENT))
+    p.drawText(QRectF(card.x() + 160, card.y() + 250, 180, 34), Qt.AlignmentFlag.AlignRight, "$349.00")
+
+    p.end()
+    meta = {
+        "sel": QRect(int(win.x() + 18), int(body_y + 84), int(win.width() - 36), 398),
+        "sensitive": sensitive_rects,
+        "total_rect": QRectF(card.x() + 18, card.y() + 240, card.width() - 36, 54),
+        "step1_pos": QPointF(lx + 188, ly + 66),
+        "step2_pos": QPointF(card.x() + 8, card.y() + 236),
+        "arrow_from": QPointF(card.x() - 78, card.y() + 152),
+        "arrow_to": QPointF(card.x() + 4, card.y() + 230),
+    }
+    return pm, meta
 
 
-def _draw_instagram_card(p: QPainter, rect: QRectF, is_en: bool):
-    """Dibuja una tarjeta realista estilo publicación de Instagram / red social."""
-    p.setBrush(QColor("#ffffff"))
-    p.setPen(QPen(QColor("#e2e8f0"), 1.2))
-    p.drawRoundedRect(rect, 14, 14)
+def _build_ocr_source_scene(w: int, h: int, is_en: bool) -> tuple[QPixmap, QRect, str]:
+    """Ventana de video/código con texto no seleccionable para mostrar OCR real."""
+    pm = QPixmap(w, h)
+    p = QPainter(pm)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
+    _draw_mini_desktop_bg(p, w, h, tint="dark")
 
-    # Header de perfil estilo Instagram
-    av_g = QLinearGradient(rect.x() + 20, rect.y() + 16, rect.x() + 62, rect.y() + 58)
-    av_g.setColorAt(0.0, QColor("#f58529"))
-    av_g.setColorAt(0.5, QColor("#dd2a7b"))
-    av_g.setColorAt(1.0, QColor("#8134af"))
-    p.setBrush(av_g)
+    win = QRectF(42, 66, w - 84, h - 146)
+    _draw_browser_shell(
+        p, win,
+        "video.local/tutorial-setup-2026",
+        "Paused Video" if is_en else "Video en pausa",
+        dark=True,
+    )
+
+    body = QRectF(win.x() + 28, win.y() + 104, win.width() - 56, 360)
+    p.setPen(QPen(QColor("#2c364d"), 1.2))
+    p.setBrush(QColor("#0d121d"))
+    p.drawRoundedRect(body, 10, 10)
+
+    # Video tag pill
+    tag = QRectF(body.x() + 24, body.y() + 24, 240 if is_en else 270, 26)
     p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(QPointF(rect.x() + 42, rect.y() + 38), 21, 21)
-    p.setBrush(QColor("#ffffff"))
-    p.drawEllipse(QPointF(rect.x() + 42, rect.y() + 38), 16, 16)
-    p.setBrush(QColor("#38bdf8"))
-    p.drawEllipse(QPointF(rect.x() + 42, rect.y() + 38), 13, 13)
+    p.setBrush(QColor("#1e293b"))
+    p.drawRoundedRect(tag, 6, 6)
+    ftg = QFont("Segoe UI")
+    ftg.setPixelSize(11)
+    ftg.setBold(True)
+    p.setFont(ftg)
+    p.setPen(QColor(MINT))
+    p.drawText(tag, Qt.AlignmentFlag.AlignCenter,
+               "▶ PAUSED VIDEO FRAME" if is_en else "▶ FOTOGRAMA DE VIDEO")
 
-    fn = QFont("Segoe UI", 12)
-    fn.setBold(True)
-    p.setFont(fn)
-    p.setPen(QColor("#0f172a"))
-    p.drawText(QRectF(rect.x() + 74, rect.y() + 18, 260, 24), Qt.AlignmentFlag.AlignVCenter, "design.daily")
-    p.setFont(QFont("Segoe UI", 10))
-    p.setPen(QColor("#64748b"))
-    p.drawText(QRectF(rect.x() + 74, rect.y() + 40, 260, 20), Qt.AlignmentFlag.AlignVCenter,
-               "Featured Tip · 2h ago" if is_en else "Tip Destacado · hace 2h")
+    if is_en:
+        ocr_lines = [
+            "OFFICE WI-FI & PROMO CODE",
+            "Network: Studio_5G_Pro",
+            "Password: Fizz#2026-Fast!",
+            "Coupon 25%: SAVE25-TODAY",
+        ]
+    else:
+        ocr_lines = [
+            "WI-FI OFICINA Y CÓDIGO PROMO",
+            "Red Wi-Fi: Studio_5G_Pro",
+            "Clave: Fizz#2026-Rapido!",
+            "Cupón 25%: AHORRA25-HOY",
+        ]
 
-    # Imagen del post (degradado atractivo + tipografía editorial)
-    img_r = QRectF(rect.x() + 18, rect.y() + 72, rect.width() - 36, rect.height() - 150)
-    pg = QLinearGradient(img_r.topLeft(), img_r.bottomRight())
-    pg.setColorAt(0.0, QColor("#0f172a"))
-    pg.setColorAt(0.55, QColor("#312e81"))
-    pg.setColorAt(1.0, QColor("#0e7490"))
-    p.setBrush(pg)
+    fcode = QFont("Consolas")
+    fcode.setPixelSize(23)
+    fcode.setBold(True)
+    p.setFont(fcode)
+    ty = body.y() + 106
+    for idx, ln in enumerate(ocr_lines):
+        p.setPen(QColor(GOLD if idx == 0 else SLATE_LIGHT))
+        p.drawText(QPointF(body.x() + 36, ty), ln)
+        ty += 56
+
+    # Fake video progress bar at bottom of video frame
+    bar_y = body.bottom() - 22
     p.setPen(Qt.PenStyle.NoPen)
-    p.drawRoundedRect(img_r, 10, 10)
+    p.setBrush(QColor("#334155"))
+    p.drawRoundedRect(QRectF(body.x() + 24, bar_y, body.width() - 48, 5), 2.5, 2.5)
+    p.setBrush(QColor("#ef4444"))
+    p.drawRoundedRect(QRectF(body.x() + 24, bar_y, (body.width() - 48) * 0.42, 5), 2.5, 2.5)
 
-    fp = QFont("Segoe UI", 22)
-    fp.setBold(True)
-    p.setFont(fp)
-    p.setPen(QColor("white"))
-    post_title = ("5 Windows Shortcuts\nThat Save 1 Hour/Day" if is_en else
-                  "5 Atajos de Windows\nQue Ahorran 1 Hora al Día")
-    p.drawText(img_r.adjusted(28, 34, -28, -90), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, post_title)
+    sel = QRect(int(body.x() + 18), int(body.y() + 72), int(body.width() - 36), 232)
+    p.end()
+    return pm, sel, "\n".join(ocr_lines)
 
-    # Chip dentro del post
-    chip = QRectF(img_r.x() + 28, img_r.bottom() - 78, 290, 44)
-    p.setBrush(QColor(255, 255, 255, 32))
-    p.drawRoundedRect(chip, 22, 22)
-    fc = QFont("Segoe UI", 12)
-    fc.setBold(True)
-    p.setFont(fc)
-    p.setPen(QColor("#e0f2fe"))
-    p.drawText(chip, Qt.AlignmentFlag.AlignCenter,
-               "PrintScreen → Instant Capture" if is_en else "Impr Pant → Captura al Instante")
 
-    # Footer de likes estilo Instagram
-    p.setFont(fn)
-    p.setPen(QColor("#0f172a"))
-    p.drawText(QRectF(rect.x() + 24, rect.bottom() - 62, rect.width() - 48, 28),
-               Qt.AlignmentFlag.AlignVCenter, "♥  4,820 likes   💬  142   ↗  Share" if is_en else
-               "♥  4.820 Me gusta   💬  142   ↗  Enviar")
-    p.setFont(QFont("Segoe UI", 10))
-    p.setPen(QColor("#475569"))
-    p.drawText(QRectF(rect.x() + 24, rect.bottom() - 34, rect.width() - 48, 24),
-               Qt.AlignmentFlag.AlignVCenter,
-               "design.daily  Clean screenshots make every post pop ✨" if is_en else
-               "design.daily  Capturas nítidas que destacan en redes ✨")
+def _localize_ocr_dialog(dlg: cs.OcrResultDialog, text: str, is_en: bool):
+    if not is_en:
+        return
+    dlg.setWindowTitle("FizzShot — Extracted Text (OCR)")
+    for lbl in dlg.findChildren(QLabel):
+        t = lbl.text()
+        if t == "Texto extraído (OCR)":
+            lbl.setText("Extracted text (OCR)")
+        elif "Copiado al portapapeles" in t:
+            lbl.setText("✓ Copied to clipboard")
+    lines = len(text.splitlines()) if text else 0
+    dlg.meta_lbl.setText(f"{lines} lines · {len(text)} chars  ·  Editable")
+    dlg.copy_btn.setText("Copy text")
+    for btn in dlg.findChildren(QPushButton):
+        if btn.text() == "Cerrar (Esc)":
+            btn.setText("Close (Esc)")
+
+
+def _make_qr_pixmap(payload: str, size: int = 230) -> QPixmap:
+    """Genera un código QR real y nítido con OpenCV."""
+    try:
+        import cv2
+        import numpy as np
+        enc = cv2.QRCodeEncoder.create()
+        mat = enc.encode(payload)
+        up = cv2.resize(mat, (size, size), interpolation=cv2.INTER_NEAREST)
+        up = np.ascontiguousarray(up)
+        qim = QImage(up.data, up.shape[1], up.shape[0], up.strides[0], QImage.Format.Format_Grayscale8).copy()
+        return QPixmap.fromImage(qim)
+    except Exception:
+        # Respaldo determinístico si cv2 no está presente
+        pm = QPixmap(size, size)
+        pm.fill(QColor("white"))
+        p = QPainter(pm)
+        p.fillRect(16, 16, 56, 56, QColor("black"))
+        p.fillRect(24, 24, 40, 40, QColor("white"))
+        p.fillRect(32, 32, 24, 24, QColor("black"))
+        p.fillRect(size - 72, 16, 56, 56, QColor("black"))
+        p.fillRect(size - 64, 24, 40, 40, QColor("white"))
+        p.fillRect(size - 56, 32, 24, 24, QColor("black"))
+        p.fillRect(16, size - 72, 56, 56, QColor("black"))
+        p.fillRect(24, size - 64, 40, 40, QColor("white"))
+        p.fillRect(32, size - 56, 24, 24, QColor("black"))
+        p.end()
+        return pm
+
+
+def _build_pin_snip_image(title: str, lines: list[str], accent: str, dark: bool = True) -> QImage:
+    w, h = 440, 210
+    im = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    im.fill(QColor("#141a26" if dark else "#ffffff"))
+    p = QPainter(im)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(accent))
+    p.drawRect(0, 0, 5, h)
+    ft = QFont("Segoe UI")
+    ft.setPixelSize(16)
+    ft.setBold(True)
+    p.setFont(ft)
+    p.setPen(QColor(accent))
+    p.drawText(QPointF(24, 38), title)
+    fl = QFont("Segoe UI")
+    fl.setPixelSize(15)
+    p.setFont(fl)
+    p.setPen(QColor("#e2e8f0" if dark else "#1e293b"))
+    y = 78
+    for ln in lines:
+        p.drawText(QPointF(24, y), ln)
+        y += 34
+    p.end()
+    return im
 
 
 def _generate_localized_screenshots(out_dir: Path, lang: str):
-    """Genera 4 capturas promocionales 1920x1080 aplicadas al mundo real ('en' o 'es')."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    is_en = (lang == "en")
+    is_en = lang == "en"
+    W, H = 1920, 1080
+    screen = QGuiApplication.primaryScreen()
 
-    # =========================================================================
-    # CAPTURA 1: Página web real + Anotaciones + Pixelar datos privados + Barra real
-    # =========================================================================
-    s1 = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
+    # -------------------------------------------------- 1. Captura + Anotaciones REALES
+    s1 = QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
     p = QPainter(s1)
-    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
-    _draw_wallpaper(p, 1920, 1080, "blue")
-    _draw_taskbar(p, 1920, 1080)
-
-    win1 = QRectF(210, 150, 1500, 790)
-    _draw_browser_frame(
-        p, win1,
-        "aerostay.com/bookings/AERO-8492-XZ",
-        "Booking Confirmed — AeroStay" if is_en else "Reserva Confirmada — AeroStay",
-        dark=False,
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    _draw_editorial_bg(p, W, H, glow_hex=ACCENT)
+    _draw_editorial_header(
+        p, W,
+        "PRINT SCREEN  ·  100% LOSSLESS PNG" if is_en else "IMPR PANT  ·  100% PNG SIN PÉRDIDA",
+        GOLD,
+        "Capture, annotate & " if is_en else "Captura, anota y ",
+        "pixelate instantly" if is_en else "pixela al instante",
+        "Real FizzShot UI: arrows, numbered steps, true mosaic redaction & zero-recompression clipboard copy" if is_en else
+        "Interfaz real de FizzShot: flechas, pasos numerados, mosaico destructivo y copia directa sin recomprimir",
     )
-    _draw_webpage_order_content(p, win1, is_en)
 
-    # Captura brillante antes de oscurecer el overlay
-    bright1 = s1.copy()
-    p.fillRect(0, 124, 1920, 1080 - 124, QColor(0, 0, 0, 125))
+    vw, vh = 1640, 810
+    bg1, meta1 = _build_invoice_scene(vw, vh, is_en)
+    ov1 = cs.Overlay(bg1, screen)
+    ov1.setGeometry(0, 0, vw, vh)
+    ov1.border_color = ACCENT
+    ov1._refresh_border_btn()
+    ov1.pen_color = "#ff3b30"
+    ov1.pen_w = 4
+    ov1._sync_swatches()
+    ov1.dot.set(ov1.pen_color, ov1.pen_w)
+    ov1.sel = meta1["sel"]
+    ov1.tool = "arrow"
+    ov1.tool_btns["arrow"].setChecked(True)
+    for sr in meta1["sensitive"]:
+        ov1.annots.append({"tool": "mosaic", "p1": sr.topLeft(), "p2": sr.bottomRight()})
+    ov1.annots.append({"tool": "rect", "color": "#ff3b30", "width": 3,
+                       "p1": meta1["total_rect"].topLeft(), "p2": meta1["total_rect"].bottomRight()})
+    ov1.annots.append({"tool": "arrow", "color": "#ffcc00", "width": 3,
+                       "p1": meta1["arrow_from"], "p2": meta1["arrow_to"]})
+    ov1.annots.append({"tool": "step", "color": ACCENT, "width": 3, "pos": meta1["step1_pos"], "n": 1})
+    ov1.annots.append({"tool": "step", "color": "#00c2e0", "width": 3, "pos": meta1["step2_pos"], "n": 2})
+    ov1._annots_changed()
+    ov1._init_top_bar_geom()
+    ov1._place_top_bar()
+    ov1._place_bar()
+    pm_ov1 = _grab_widget(ov1, (vw, vh))
+    ov1.deleteLater()
 
-    # Zona seleccionada por FizzShot sobre la tarjeta de reserva
-    sel1 = QRect(252, 304, 1416, 496)
-    p.drawImage(sel1, bright1, sel1)
-    p.setPen(QPen(QColor(ACCENT), 3.5))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawRect(QRectF(sel1))
-
-    # Pixelado REAL (usando el algoritmo de FizzShot) sobre el correo y tarjeta privados
-    cs.draw_annotation(p, {"tool": "mosaic", "color": "#000000", "width": 10,
-                           "p1": QPointF(526, 586), "p2": QPointF(945, 706)}, bright1, 1.0)
-    # Etiqueta sutil junto al pixelado
-    red_tag = QRectF(958, 622, 185, 36)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#1b1d24"))
-    p.drawRoundedRect(red_tag, 8, 8)
-    ftg = QFont("Segoe UI", 11)
-    ftg.setBold(True)
-    p.setFont(ftg)
-    p.setPen(QColor("#f87171"))
-    p.drawText(red_tag, Qt.AlignmentFlag.AlignCenter,
-               "Private data blurred" if is_en else "Datos pixelados")
-
-    # Rectángulo rojo + Flecha amarilla + Pasos numerados 1 y 2
-    cs.draw_annotation(p, {"tool": "rect", "color": "#ff3b30", "width": 4,
-                           "p1": QPointF(1264, 616), "p2": QPointF(1596, 686)}, bright1, 1.0)
-    cs.draw_annotation(p, {"tool": "arrow", "color": "#ffcc00", "width": 5,
-                           "p1": QPointF(1120, 520), "p2": QPointF(1258, 626)}, bright1, 1.0)
-    cs.draw_annotation(p, {"tool": "step", "color": "#7C4DFF", "width": 5,
-                           "pos": QPointF(506, 424), "n": 1}, bright1, 1.0)
-    cs.draw_annotation(p, {"tool": "step", "color": "#00C2E0", "width": 5,
-                           "pos": QPointF(1264, 616), "n": 2}, bright1, 1.0)
-
-    # Barra de herramientas flotante real de FizzShot
-    _draw_fizzshot_toolbar(p, 960, 822, is_en)
-
-    _draw_banner_header(
-        p,
-        "Capture Any Webpage, Annotate & Blur Private Info" if is_en else
-        "Captura Cualquier Página, Anota y Pixela Datos Privados",
-        "Highlight prices, add step numbers, and pixelate emails or cards in seconds · 100% Lossless PNG" if is_en else
-        "Destaca precios, agrega pasos numerados y oculta correos o tarjetas al instante · PNG sin pérdida",
-        "ANNOTATE & BLUR" if is_en else "ANOTA Y PIXELA"
-    )
+    _draw_viewport_frame(p, QRectF(140, 196, vw, vh), pm_ov1)
     p.end()
     s1.save(str(out_dir / ("01_capture_and_annotate.png" if is_en else "01_captura_y_anotaciones.png")), "PNG")
 
-    # =========================================================================
-    # CAPTURA 2: Compartir en Instagram y WhatsApp con Modo Fondo Bonito (Beautifier)
-    # =========================================================================
-    s2 = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
+    # -------------------------------------------------- 2. OCR IA Offline REAL (Overlay + OcrResultDialog)
+    s2 = QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
     p = QPainter(s2)
-    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
-    _draw_wallpaper(p, 1920, 1080, "warm")
-    _draw_taskbar(p, 1920, 1080)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    _draw_editorial_bg(p, W, H, glow_hex=MINT)
+    _draw_editorial_header(
+        p, W,
+        "KEY O  ·  OFFLINE AI OCR" if is_en else "TECLA O  ·  OCR IA OFFLINE",
+        MINT,
+        "Copy text from videos, images & " if is_en else "Copia texto de videos, fotos y ",
+        "PDFs offline" if is_en else "PDFs sin internet",
+        "Select any unselectable region and press O: extract, edit and copy locally in milliseconds" if is_en else
+        "Selecciona cualquier texto no seleccionable y pulsa O: extrae, edita y copia en milisegundos",
+    )
 
-    # Izquierda: Post de Instagram envuelto en el Beautifier REAL de FizzShot
-    ig_raw = QImage(660, 560, QImage.Format.Format_ARGB32_Premultiplied)
-    ig_raw.fill(Qt.GlobalColor.transparent)
-    pi = QPainter(ig_raw)
-    pi.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
-    _draw_instagram_card(pi, QRectF(0, 0, 660, 560), is_en)
-    pi.end()
+    lw2, lh2 = 940, 810
+    bg2, sel2, ocr_text = _build_ocr_source_scene(lw2, lh2, is_en)
+    ov2 = cs.Overlay(bg2, screen)
+    ov2.setGeometry(0, 0, lw2, lh2)
+    ov2.border_color = MINT
+    ov2._refresh_border_btn()
+    ov2.sel = sel2
+    ov2.tool = "select"
+    ov2.tool_btns["select"].setChecked(True)
+    ov2._annots_changed()
+    ov2._init_top_bar_geom()
+    ov2._place_top_bar()
+    ov2._place_bar()
+    pm_ov2 = _grab_widget(ov2, (lw2, lh2))
+    ov2.deleteLater()
+    _draw_viewport_frame(p, QRectF(140, 196, lw2, lh2), pm_ov2)
 
-    beautified = apply_beautifier(ig_raw, 1.0, 1)  # Tema Atardecer (Sunset)
-    scaled_b = beautified.scaled(820, 690, Qt.AspectRatioMode.KeepAspectRatio,
-                                 Qt.TransformationMode.SmoothTransformation)
-    bx = 120
-    by = 175
-    p.drawImage(bx, by, scaled_b)
+    # Columna derecha: OcrResultDialog REAL
+    dlg = cs.OcrResultDialog(ocr_text)
+    _localize_ocr_dialog(dlg, ocr_text, is_en)
+    pm_dlg = _grab_widget(dlg, (640, 420))
+    dlg.deleteLater()
 
-    # Selector de los 5 temas debajo del Beautifier
-    theme_y = by + scaled_b.height() + 26
-    p.setFont(QFont("Segoe UI", 12))
-    p.setPen(QColor("#cbd5e1"))
-    p.drawText(QRectF(bx, theme_y, 330, 34), Qt.AlignmentFlag.AlignVCenter,
-               "5 Beautifier Themes (Shift+B):" if is_en else "5 Fondos Bonitos (Shift+B):")
-    tx = bx + 280
-    for idx, (_, c1, c2) in enumerate(BEAUTIFY_THEMES):
-        tg = QLinearGradient(tx, theme_y, tx + 34, theme_y + 34)
-        tg.setColorAt(0.0, QColor(c1))
-        tg.setColorAt(1.0, QColor(c2))
-        p.setBrush(tg)
-        p.setPen(QPen(QColor("white"), 2.5) if idx == 1 else QPen(QColor("#475569"), 1))
-        p.drawEllipse(QPointF(tx + 17, theme_y + 17), 16, 16)
-        tx += 46
+    dx, dy = 1120, 196 + (810 - pm_dlg.height()) // 2
+    dlg_rect = QRectF(dx, dy, pm_dlg.width(), pm_dlg.height())
+    _draw_viewport_frame(p, dlg_rect, pm_dlg, rad=12.0)
 
-    # Derecha: Ventana realista de WhatsApp Web recibiendo la captura nítida
-    wa = QRectF(1030, 175, 770, 770)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 130))
-    p.drawRoundedRect(wa.adjusted(0, 12, 0, 12), 14, 14)
-    p.setBrush(QColor("#0b141a"))
-    p.setPen(QPen(QColor("#233138"), 1.5))
-    p.drawRoundedRect(wa, 14, 14)
-
-    # Header de WhatsApp
-    wa_h = QRectF(wa.x(), wa.y(), wa.width(), 68)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#202c33"))
-    p.drawRoundedRect(wa_h, 14, 14)
-    p.drawRect(QRectF(wa.x(), wa.y() + 44, wa.width(), 24))
-    p.setBrush(QColor("#25d366"))
-    p.drawEllipse(QPointF(wa.x() + 44, wa.y() + 34), 20, 20)
-    fwa = QFont("Segoe UI", 14)
-    fwa.setBold(True)
-    p.setFont(fwa)
-    p.setPen(QColor("#e9edef"))
-    p.drawText(QRectF(wa.x() + 78, wa.y() + 12, 420, 26), Qt.AlignmentFlag.AlignVCenter,
-               "Marketing Team · WhatsApp" if is_en else "Equipo Marketing · WhatsApp")
-    p.setFont(QFont("Segoe UI", 10))
-    p.setPen(QColor("#8696a0"))
-    p.drawText(QRectF(wa.x() + 78, wa.y() + 38, 300, 20), Qt.AlignmentFlag.AlignVCenter,
-               "online" if is_en else "en línea")
-
-    # Burbuja recibida (izquierda)
-    b_in = QRectF(wa.x() + 28, wa.y() + 94, 440, 56)
-    p.setBrush(QColor("#202c33"))
-    p.drawRoundedRect(b_in, 12, 12)
-    p.setFont(QFont("Segoe UI", 12))
-    p.setPen(QColor("#e9edef"))
-    p.drawText(b_in.adjusted(18, 0, -18, 0), Qt.AlignmentFlag.AlignVCenter,
-               "Can you send me that post cleanly?" if is_en else "¿Me pasas ese post limpio y nítido?")
-
-    # Burbuja enviada (derecha verde WhatsApp) con la captura embellecida pegada
-    b_out = QRectF(wa.right() - 520, wa.y() + 174, 492, 470)
-    p.setBrush(QColor("#005c4b"))
-    p.drawRoundedRect(b_out, 14, 14)
-    mini_b = beautified.scaled(464, 385, Qt.AspectRatioMode.KeepAspectRatio,
-                               Qt.TransformationMode.SmoothTransformation)
-    p.drawImage(int(b_out.x() + (b_out.width() - mini_b.width()) / 2), int(b_out.y() + 14), mini_b)
-    p.setFont(QFont("Segoe UI", 12))
-    p.setPen(QColor("#e9edef"))
-    p.drawText(QRectF(b_out.x() + 18, b_out.bottom() - 62, 400, 32), Qt.AlignmentFlag.AlignVCenter,
-               "Done! Pasted straight from FizzShot ✨" if is_en else "¡Listo! Pegado directo con FizzShot ✨")
-    p.setFont(QFont("Segoe UI", 10))
-    p.setPen(QColor("#53bdeb"))
-    p.drawText(QRectF(b_out.right() - 90, b_out.bottom() - 32, 74, 24),
-               Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "10:42 ✓✓")
-
-    # Caja de escribir mensaje abajo
-    wa_in = QRectF(wa.x() + 24, wa.bottom() - 64, wa.width() - 48, 44)
-    p.setBrush(QColor("#2a3942"))
-    p.drawRoundedRect(wa_in, 22, 22)
-    p.setFont(QFont("Segoe UI", 11))
-    p.setPen(QColor("#8696a0"))
-    p.drawText(wa_in.adjusted(22, 0, -22, 0), Qt.AlignmentFlag.AlignVCenter,
-               "Ctrl+V to paste lossless PNG..." if is_en else "Ctrl+V para pegar en PNG sin pérdida...")
-
-    _draw_banner_header(
-        p,
-        "Share Studio-Quality Captures on WhatsApp & Instagram" if is_en else
-        "Comparte Capturas Profesionales en WhatsApp e Instagram",
-        "1-Click Beautifier with 5 gradient themes, rounded corners & soft shadows — press B" if is_en else
-        "Modo Fondo Bonito en 1 clic con 5 degradados, esquinas redondeadas y sombra suave (tecla B)",
-        "1-CLICK BEAUTIFIER" if is_en else "FONDO BONITO"
+    # Nota sobria bajo el diálogo
+    fn = QFont("Segoe UI")
+    fn.setPixelSize(14)
+    p.setFont(fn)
+    p.setPen(QColor(SLATE_MUTED))
+    p.drawText(
+        QRectF(dx, dlg_rect.bottom() + 26, pm_dlg.width(), 44),
+        Qt.AlignmentFlag.AlignCenter,
+        "100% local ONNX engine (RapidOCR) · Zero cloud uploads" if is_en else
+        "Motor ONNX 100% local (RapidOCR) · Sin subir nada a la nube",
     )
     p.end()
-    s2.save(str(out_dir / ("02_beautifier_mode.png" if is_en else "02_modo_fondo_bonito.png")), "PNG")
+    s2.save(str(out_dir / ("02_offline_ai_ocr.png" if is_en else "02_ocr_ia_offline.png")), "PNG")
 
-    # =========================================================================
-    # CAPTURA 3: Fijar en Pantalla (Pin) — Mensaje de WhatsApp flotando sobre Banco/Formulario
-    # =========================================================================
-    s3 = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
+    # -------------------------------------------------- 3. Pin en Pantalla REAL (PinnedWindow)
+    s3 = QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
     p = QPainter(s3)
-    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
-    _draw_wallpaper(p, 1920, 1080, "blue")
-    _draw_taskbar(p, 1920, 1080)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    _draw_editorial_bg(p, W, H, glow_hex=ACCENT)
+    _draw_editorial_header(
+        p, W,
+        "KEY F  ·  PIN TO SCREEN" if is_en else "TECLA F  ·  FIJAR EN PANTALLA",
+        GOLD,
+        "Pin floating snips " if is_en else "Fija recortes flotantes ",
+        "always on top" if is_en else "encima de todo",
+        "Resize from corners like Canva, Ctrl+Scroll for opacity, B to cycle border color, X/Esc to dismiss" if is_en else
+        "Redimensiona desde las esquinas estilo Canva, Ctrl+Rueda opacidad, B color de marco y X/Esc para quitar",
+    )
 
-    # Fondo: Navegador con formulario de transferencia bancaria / pago online
-    win3 = QRectF(170, 155, 1320, 790)
-    _draw_browser_frame(
-        p, win3,
-        "mybank.com/transfers/new",
-        "New Bank Transfer — MyBank" if is_en else "Nueva Transferencia — MiBanco",
+    vw3, vh3 = 1640, 810
+    bg3 = QPixmap(vw3, vh3)
+    bp = QPainter(bg3)
+    bp.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
+    _draw_mini_desktop_bg(bp, vw3, vh3)
+
+    # Ventana de transferencia bancaria a la izquierda
+    form_win = QRectF(110, 82, 870, 620)
+    _draw_browser_shell(
+        bp, form_win,
+        "onlinebank.example/transfers/new",
+        "New Transfer" if is_en else "Nueva Transferencia",
         dark=False,
     )
-    fx = win3.x() + 68
-    fy = win3.y() + 126
-    fh3 = QFont("Segoe UI", 20)
-    fh3.setBold(True)
-    p.setFont(fh3)
-    p.setPen(QColor("#0f172a"))
-    p.drawText(QRectF(fx, fy, 600, 42), Qt.AlignmentFlag.AlignVCenter,
-               "Send Bank Transfer" if is_en else "Realizar Transferencia")
-
+    ftitle = QFont("Segoe UI")
+    ftitle.setPixelSize(24)
+    ftitle.setBold(True)
+    bp.setFont(ftitle)
+    bp.setPen(QColor("#0f172a"))
+    bp.drawText(QPointF(form_win.x() + 48, form_win.y() + 138),
+                "Wire Transfer" if is_en else "Realizar Transferencia")
     fields = [
-        ("Recipient Name", "Carlos Mendez"),
-        ("Account Number", "4029-8812-0041"),
-        ("Amount (USD)", "$185.00"),
-        ("Reference / Note", "Invoice #204 — Design Sprint"),
-    ] if is_en else [
-        ("Nombre del destinatario", "Carlos Méndez"),
-        ("Número de cuenta", "4029-8812-0041"),
-        ("Monto a transferir", "$185.000"),
-        ("Asunto / Referencia", "Factura #204 — Diseño Web"),
+        ("Recipient" if is_en else "Destinatario", "Carlos Méndez"),
+        ("Account number" if is_en else "Número de cuenta", "4029-8812-0041"),
+        ("Amount" if is_en else "Monto", "$185,000"),
+        ("Reference" if is_en else "Asunto / Referencia", "Invoice #204 — Web Design" if is_en else "Factura #204 — Diseño Web"),
     ]
-    for i, (lbl, val) in enumerate(fields):
-        iy = fy + 66 + i * 112
-        p.setFont(QFont("Segoe UI", 12))
-        p.setPen(QColor("#475569"))
-        p.drawText(QRectF(fx, iy, 400, 26), Qt.AlignmentFlag.AlignVCenter, lbl)
-        inp = QRectF(fx, iy + 32, 620, 54)
-        p.setBrush(QColor("#ffffff"))
-        p.setPen(QPen(QColor("#7C4DFF") if i == 1 else QColor("#cbd5e1"), 2 if i == 1 else 1.5))
-        p.drawRoundedRect(inp, 10, 10)
-        fv = QFont("Segoe UI", 14)
-        fv.setBold(i == 1)
-        p.setFont(fv)
-        p.setPen(QColor("#0f172a"))
-        p.drawText(inp.adjusted(18, 0, -18, 0), Qt.AlignmentFlag.AlignVCenter, val)
+    ff = QFont("Segoe UI")
+    ff.setPixelSize(13)
+    fv = QFont("Segoe UI")
+    fv.setPixelSize(15)
+    fv.setBold(True)
+    fy = form_win.y() + 178
+    for idx, (lbl, val) in enumerate(fields):
+        bp.setFont(ff)
+        bp.setPen(QColor("#64748b"))
+        bp.drawText(QPointF(form_win.x() + 48, fy), lbl)
+        inp = QRectF(form_win.x() + 48, fy + 10, 560, 42)
+        bp.setBrush(QColor("#ffffff"))
+        bp.setPen(QPen(QColor(ACCENT) if idx == 1 else QColor("#cbd5e1"), 2.0 if idx == 1 else 1.2))
+        bp.drawRoundedRect(inp, 8, 8)
+        bp.setFont(fv)
+        bp.setPen(QColor("#0f172a"))
+        bp.drawText(inp.adjusted(14, 0, -14, 0), Qt.AlignmentFlag.AlignVCenter, val)
+        fy += 88
 
-    # Botón azul Enviar
-    send_b = QRectF(fx, fy + 528, 250, 52)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#2563eb"))
-    p.drawRoundedRect(send_b, 10, 10)
-    fsb = QFont("Segoe UI", 13)
-    fsb.setBold(True)
-    p.setFont(fsb)
-    p.setPen(QColor("white"))
-    p.drawText(send_b, Qt.AlignmentFlag.AlignCenter, "Confirm Transfer" if is_en else "Confirmar Transferencia")
+    cta = QRectF(form_win.x() + 48, fy + 16, 230, 44)
+    bp.setPen(Qt.PenStyle.NoPen)
+    bp.setBrush(QColor("#2563eb"))
+    bp.drawRoundedRect(cta, 8, 8)
+    bp.setFont(fv)
+    bp.setPen(QColor("white"))
+    bp.drawText(cta, Qt.AlignmentFlag.AlignCenter, "Confirm transfer" if is_en else "Confirmar transferencia")
+    bp.end()
 
-    # VENTANA FLOTANTE FIJADA (PIN) de un mensaje de WhatsApp con los datos bancarios
-    pin_r = QRectF(1040, 310, 720, 445)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 165))
-    p.drawRoundedRect(pin_r.adjusted(-10, 12, 10, 20), 14, 14)
-    p.setBrush(QColor("#0b141a"))
-    p.drawRoundedRect(pin_r, 10, 10)
+    # Componer 2 PinnedWindow REALES flotando encima
+    vp3 = QImage(vw3, vh3, QImage.Format.Format_ARGB32_Premultiplied)
+    vp = QPainter(vp3)
+    vp.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    vp.drawPixmap(0, 0, bg3)
 
-    # Contenido del recorte fijado (mensaje de WhatsApp)
-    p.setBrush(QColor("#202c33"))
-    p.drawRoundedRect(QRectF(pin_r.x() + 26, pin_r.y() + 74, pin_r.width() - 52, 336), 14, 14)
-    fw_n = QFont("Segoe UI", 13)
-    fw_n.setBold(True)
-    p.setFont(fw_n)
-    p.setPen(QColor("#25d366"))
-    p.drawText(QRectF(pin_r.x() + 48, pin_r.y() + 92, 460, 28), Qt.AlignmentFlag.AlignVCenter,
-               "Carlos Mendez (WhatsApp)" if is_en else "Carlos Méndez (WhatsApp)")
-
-    pin_lines = [
-        "Hey! Here are my bank details:",
-        "• Name: Carlos Mendez",
-        "• Account: 4029-8812-0041",
-        "• Amount: $185.00",
-        "• Ref: Invoice #204 — Design Sprint",
-    ] if is_en else [
-        "¡Hola! Aquí tienes mis datos para transferir:",
-        "• Nombre: Carlos Méndez",
-        "• Cuenta: 4029-8812-0041",
-        "• Monto: $185.000",
-        "• Asunto: Factura #204 — Diseño Web",
-    ]
-    p.setFont(QFont("Segoe UI", 14))
-    p.setPen(QColor("#e9edef"))
-    for i, ln in enumerate(pin_lines):
-        p.drawText(QRectF(pin_r.x() + 48, pin_r.y() + 140 + i * 48, pin_r.width() - 96, 36),
-                   Qt.AlignmentFlag.AlignVCenter, ln)
-
-    # Borde característico de Pin de FizzShot + botón X en esquina superior derecha
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(QColor(ACCENT), 4))
-    p.drawRoundedRect(pin_r, 10, 10)
-
-    # Pill indicador superior del Pin
-    p_badge = QRectF(pin_r.x() + 22, pin_r.y() + 18, 560, 38)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(24, 26, 36, 240))
-    p.drawRoundedRect(p_badge, 8, 8)
-    fpb = QFont("Segoe UI", 12)
-    fpb.setBold(True)
-    p.setFont(fpb)
-    p.setPen(QColor("white"))
-    p.drawText(p_badge, Qt.AlignmentFlag.AlignCenter,
-               "Pinned on Top (F) · Scroll Zoom · Ctrl+Scroll Opacity" if is_en else
-               "Fijada Encima (F) · Rueda Zoom · Ctrl+Rueda Opacidad")
-
-    # Botón X de cierre rápido en el Pin
-    x_btn = QRectF(pin_r.right() - 48, pin_r.y() + 18, 32, 32)
-    p.setBrush(QColor(220, 38, 38, 220))
-    p.drawEllipse(x_btn)
-    p.setPen(QPen(QColor("white"), 2))
-    p.drawLine(int(x_btn.x() + 10), int(x_btn.y() + 10), int(x_btn.right() - 10), int(x_btn.bottom() - 10))
-    p.drawLine(int(x_btn.right() - 10), int(x_btn.y() + 10), int(x_btn.x() + 10), int(x_btn.bottom() - 10))
-
-    _draw_banner_header(
-        p,
-        "Pin WhatsApp Messages or Notes Always on Top (Key F)" if is_en else
-        "Fija Mensajes de WhatsApp o Datos Siempre Encima (Tecla F)",
-        "No more Alt+Tab — keep bank details, addresses, or designs floating over any window" if is_en else
-        "Adiós al Alt+Tab — deja transferencias, direcciones o diseños flotando sobre cualquier ventana",
-        "PIN TO SCREEN" if is_en else "FIJAR PANTALLA"
-    )
-    p.end()
-    s3.save(str(out_dir / ("03_pin_to_screen.png" if is_en else "03_pin_y_ocr_offline.png")), "PNG")
-
-    # =========================================================================
-    # CAPTURA 4: OCR IA Offline en Video de YouTube / Post de Instagram (texto no seleccionable)
-    # =========================================================================
-    s4 = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
-    p = QPainter(s4)
-    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
-    _draw_wallpaper(p, 1920, 1080, "dark")
-    _draw_taskbar(p, 1920, 1080)
-
-    # Izquierda: Reproductor de video / YouTube o imagen donde NO se puede seleccionar texto
-    yt = QRectF(110, 175, 920, 740)
-    _draw_browser_frame(
-        p, yt,
-        "youtube.com/watch?v=coffee-recipe-tutorial",
-        "YouTube — Tutorial & Promo" if is_en else "YouTube — Tutorial y Cupón",
+    snip1 = _build_pin_snip_image(
+        "Carlos Méndez · WhatsApp" if is_en else "Carlos Méndez · WhatsApp",
+        [
+            "Bank: Banco Central" if is_en else "Banco: Banco Central",
+            "Account: 4029-8812-0041" if is_en else "Cuenta: 4029-8812-0041",
+            "Amount: $185,000" if is_en else "Monto: $185,000",
+            "Ref: Invoice #204" if is_en else "Asunto: Factura #204",
+        ],
+        MINT,
         dark=True,
     )
-    # Pantalla del video dentro del navegador
-    vid = QRectF(yt.x() + 28, yt.y() + 114, yt.width() - 56, 480)
-    vg = QLinearGradient(vid.topLeft(), vid.bottomRight())
-    vg.setColorAt(0.0, QColor("#1e293b"))
-    vg.setColorAt(1.0, QColor("#0f172a"))
-    p.setBrush(vg)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawRoundedRect(vid, 12, 12)
+    pin1 = cs.PinnedWindow(snip1, QPoint(0, 0), 1.0, ACCENT)
+    pin1._hover = True
+    pin1._refresh_dots_rect()
+    pm_pin1 = _grab_widget(pin1)
+    pin1.deleteLater()
 
-    # Texto dentro del video (no seleccionable con el ratón!)
-    p.setFont(QFont("Segoe UI", 12))
-    p.setPen(QColor("#38bdf8"))
-    p.drawText(QRectF(vid.x() + 42, vid.y() + 34, 500, 30), Qt.AlignmentFlag.AlignVCenter,
-               "▶  PAUSED VIDEO FRAME (TEXT NOT SELECTABLE)" if is_en else
-               "▶  VIDEO PAUSADO (TEXTO NO SELECCIONABLE)")
-
-    # Cuadro verde de selección OCR de FizzShot
-    ocr_sel = QRectF(vid.x() + 36, vid.y() + 86, vid.width() - 72, 290)
-    p.setBrush(QColor(34, 197, 94, 24))
-    p.setPen(QPen(QColor("#22c55e"), 3.5))
-    p.drawRoundedRect(ocr_sel, 10, 10)
-
-    f_vid = QFont("Segoe UI", 17)
-    f_vid.setBold(True)
-    p.setFont(f_vid)
-    p.setPen(QColor("white"))
-    vid_lines = [
-        "OFFICE WI-FI & GUEST ACCESS",
-        "Network:  Studio_5G_Pro",
-        "Password:  Fizz#2026-Fast!",
-        "Promo Code:  SAVE25-TODAY",
-    ] if is_en else [
-        "WI-FI OFICINA Y CÓDIGO PROMO",
-        "Red Wi-Fi:  Studio_5G_Pro",
-        "Clave:  Fizz#2026-Rapido!",
-        "Cupón 25%:  AHORRA25-HOY",
-    ]
-    for i, ln in enumerate(vid_lines):
-        p.setPen(QColor("#fbbf24") if i == 0 else QColor("#f8fafc"))
-        p.drawText(QRectF(ocr_sel.x() + 32, ocr_sel.y() + 28 + i * 60, ocr_sel.width() - 64, 44),
-                   Qt.AlignmentFlag.AlignVCenter, ln)
-
-    # Barra roja de progreso de YouTube
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#334155"))
-    p.drawRoundedRect(QRectF(vid.x() + 28, vid.bottom() - 36, vid.width() - 56, 6), 3, 3)
-    p.setBrush(QColor("#ef4444"))
-    p.drawRoundedRect(QRectF(vid.x() + 28, vid.bottom() - 36, 360, 6), 3, 3)
-
-    # Título debajo del video
-    fyt = QFont("Segoe UI", 15)
-    fyt.setBold(True)
-    p.setFont(fyt)
-    p.setPen(QColor("#f1f5f9"))
-    p.drawText(QRectF(yt.x() + 30, yt.y() + 616, yt.width() - 60, 34), Qt.AlignmentFlag.AlignVCenter,
-               "Copy text straight from YouTube videos, Instagram posts or locked PDFs" if is_en else
-               "Copia texto directo desde videos de YouTube, posts de Instagram o PDFs")
-    p.setFont(QFont("Segoe UI", 11))
-    p.setPen(QColor("#94a3b8"))
-    p.drawText(QRectF(yt.x() + 30, yt.y() + 654, yt.width() - 60, 28), Qt.AlignmentFlag.AlignVCenter,
-               "124K views · Just press PrintScreen → select → press O" if is_en else
-               "124 mil vistas · Solo pulsa Impr Pant → selecciona → pulsa O")
-
-    # Derecha: Ventana real de OcrResultDialog con texto extraído listo para editar y copiar
-    dlg = QRectF(1080, 230, 730, 620)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 165))
-    p.drawRoundedRect(dlg.adjusted(0, 14, 0, 14), 16, 16)
-    p.setBrush(QColor("#181b24"))
-    p.setPen(QPen(QColor("#3c4257"), 2))
-    p.drawRoundedRect(dlg, 16, 16)
-
-    p.drawPixmap(int(dlg.x() + 26), int(dlg.y() + 24), draw_icon(30))
-    ft_d = QFont("Segoe UI", 16)
-    ft_d.setBold(True)
-    p.setFont(ft_d)
-    p.setPen(QColor("white"))
-    p.drawText(QRectF(dlg.x() + 68, dlg.y() + 20, 620, 38), Qt.AlignmentFlag.AlignVCenter,
-               "FizzShot — Extracted Text (Offline AI OCR)" if is_en else
-               "FizzShot — Texto Extraído (OCR IA Offline)")
-
-    box = QRectF(dlg.x() + 28, dlg.y() + 80, dlg.width() - 56, 420)
-    p.setBrush(QColor("#10131b"))
-    p.setPen(QPen(QColor("#2c3244"), 1.5))
-    p.drawRoundedRect(box, 12, 12)
-    fc = QFont("Consolas", 15)
-    p.setFont(fc)
-    p.setPen(QColor("#e2e8f0"))
-    for i, ln in enumerate(vid_lines):
-        p.drawText(QPointF(box.x() + 28, box.y() + 68 + i * 64), ln)
-
-    # Cursor de edición verde
-    p.setPen(QPen(QColor("#22c55e"), 2.5))
-    p.drawLine(int(box.x() + 338), int(box.y() + 240), int(box.x() + 338), int(box.y() + 268))
-
-    # Botón Copiar texto
-    btn = QRectF(dlg.right() - 278, dlg.bottom() - 84, 250, 54)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#22c55e"))
-    p.drawRoundedRect(btn, 10, 10)
-    fb2 = QFont("Segoe UI", 14)
-    fb2.setBold(True)
-    p.setFont(fb2)
-    p.setPen(QColor("white"))
-    p.drawText(btn, Qt.AlignmentFlag.AlignCenter,
-               "Copy Text (Ctrl+C)" if is_en else "Copiar Texto (Ctrl+C)")
-
-    p.setPen(QColor("#94a3b8"))
-    p.setFont(QFont("Segoe UI", 12))
-    p.drawText(QRectF(dlg.x() + 28, dlg.bottom() - 84, 380, 54), Qt.AlignmentFlag.AlignVCenter,
-               "100% Offline · Zero cloud uploads" if is_en else
-               "100% Offline · Sin subir nada a la nube")
-
-    _draw_banner_header(
-        p,
-        "Copy Text From Instagram, YouTube & PDFs Instantly (Key O)" if is_en else
-        "Copia Texto de Instagram, YouTube o PDFs al Instante (Tecla O)",
-        "Offline AI OCR extracts unselectable text in <1 second — edit & copy with total privacy" if is_en else
-        "OCR IA offline extrae texto de cualquier imagen o video en <1s — edita y copia con privacidad total",
-        "OFFLINE AI OCR" if is_en else "OCR IA LOCAL"
+    snip2 = _build_pin_snip_image(
+        "Design Tokens" if is_en else "Colores del Proyecto",
+        [
+            "Primary:  #7C4DFF",
+            "Success:  #34D399",
+            "Highlight: #FDE047",
+            "Surface:  #0B0E17",
+        ],
+        GOLD,
+        dark=True,
     )
+    pin2 = cs.PinnedWindow(snip2, QPoint(0, 0), 1.0, MINT)
+    pin2._hover = False
+    pin2._refresh_dots_rect()
+    pm_pin2 = _grab_widget(pin2)
+    pin2.deleteLater()
+
+    # Sombra suave detrás de cada recorte flotante
+    _draw_shadow(vp, QRectF(1010 + 28, 128 + 28, 440, 210), 4, layers=8, max_alpha=52)
+    vp.drawPixmap(1010, 128, pm_pin1)
+    _draw_shadow(vp, QRectF(1062 + 28, 420 + 28, 440, 210), 4, layers=8, max_alpha=52)
+    vp.drawPixmap(1062, 420, pm_pin2)
+    vp.end()
+
+    _draw_viewport_frame(p, QRectF(140, 196, vw3, vh3), QPixmap.fromImage(vp3))
     p.end()
-    s4.save(str(out_dir / ("04_offline_ai_ocr.png" if is_en else "04_ocr_ia_offline.png")), "PNG")
+    s3.save(str(out_dir / ("03_pin_to_screen.png" if is_en else "03_pin_en_pantalla.png")), "PNG")
+
+    # -------------------------------------------------- 4. Lector QR REAL + Rendimiento (~26 MB RAM)
+    s4 = QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
+    p = QPainter(s4)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    _draw_editorial_bg(p, W, H, glow_hex=MINT)
+    _draw_editorial_header(
+        p, W,
+        "KEY Q  ·  QR READER + LIGHTWEIGHT" if is_en else "TECLA Q  ·  QR + ULTRA LIVIANO",
+        MINT,
+        "Scan QR codes on PC using " if is_en else "Lee códigos QR en tu PC con ",
+        "~26 MB RAM" if is_en else "~26 MB de RAM",
+        "No phone needed, 0% idle CPU, 1-click Print Screen claim & 100% private offline app" if is_en else
+        "Sin sacar el celular, 0% CPU en reposo, atajo Impr Pant en 1 clic y 100% privado sin cuentas",
+    )
+
+    # Columna izquierda: Overlay REAL seleccionando un QR REAL
+    lw4, lh4 = 980, 810
+    bg4 = QPixmap(lw4, lh4)
+    qbp = QPainter(bg4)
+    qbp.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
+    _draw_mini_desktop_bg(qbp, lw4, lh4, tint="dark")
+    qwin = QRectF(56, 68, lw4 - 112, lh4 - 148)
+    _draw_browser_shell(
+        qbp, qwin,
+        "apps.microsoft.com/detail/9NV662LBCG8V",
+        "FizzShot QR Code" if is_en else "Código QR",
+        dark=True,
+    )
+    qcard = QRectF(qwin.center().x() - 185, qwin.y() + 126, 370, 355)
+    qbp.setBrush(QColor("#ffffff"))
+    qbp.setPen(Qt.PenStyle.NoPen)
+    qbp.drawRoundedRect(qcard, 16, 16)
+    qr_pm = _make_qr_pixmap("https://apps.microsoft.com/detail/9NV662LBCG8V", 252)
+    qbp.drawPixmap(int(qcard.center().x() - 126), int(qcard.y() + 34), qr_pm)
+    fq = QFont("Segoe UI")
+    fq.setPixelSize(14)
+    fq.setBold(True)
+    qbp.setFont(fq)
+    qbp.setPen(QColor("#0f172a"))
+    qbp.drawText(QRectF(qcard.x(), qcard.bottom() - 56, qcard.width(), 40), Qt.AlignmentFlag.AlignCenter,
+                 "Scan or press Q to copy" if is_en else "Escanea o pulsa Q para copiar")
+    qbp.end()
+
+    ov4 = cs.Overlay(bg4, screen)
+    ov4.setGeometry(0, 0, lw4, lh4)
+    ov4.border_color = MINT
+    ov4._refresh_border_btn()
+    ov4.sel = QRect(int(qcard.x() - 14), int(qcard.y() - 14), int(qcard.width() + 28), int(qcard.height() + 28))
+    ov4.tool = "select"
+    ov4.tool_btns["select"].setChecked(True)
+    ov4._annots_changed()
+    ov4._init_top_bar_geom()
+    ov4._place_top_bar()
+    ov4._place_bar()
+    pm_ov4 = _grab_widget(ov4, (lw4, lh4))
+    ov4.deleteLater()
+    _draw_viewport_frame(p, QRectF(140, 196, lw4, lh4), pm_ov4)
+
+    # Discreta notificación de éxito (ubicada abajo a la derecha sin rozar la barra superior)
+    toast_r = QRectF(140 + lw4 - 380, 196 + lh4 - 116, 356, 62)
+    _draw_shadow(p, toast_r, 10, layers=5, max_alpha=45)
+    p.setBrush(QColor("#141b2d"))
+    p.setPen(QPen(QColor(MINT), 1.4))
+    p.drawRoundedRect(toast_r, 10, 10)
+    p.drawPixmap(int(toast_r.x() + 14), int(toast_r.y() + 15), draw_icon(32))
+    ftt = QFont("Segoe UI")
+    ftt.setPixelSize(13)
+    ftt.setBold(True)
+    p.setFont(ftt)
+    p.setPen(QColor(SLATE_LIGHT))
+    p.drawText(QPointF(toast_r.x() + 58, toast_r.y() + 28),
+               "FizzShot — QR copied" if is_en else "FizzShot — QR copiado")
+    fts = QFont("Consolas")
+    fts.setPixelSize(11)
+    p.setFont(fts)
+    p.setPen(QColor(MINT))
+    p.drawText(QPointF(toast_r.x() + 58, toast_r.y() + 47), "apps.microsoft.com/detail/9NV662…")
+
+    # Columna derecha: 4 tarjetas editoriales estilo cover_10_ram_hyperframes
+    rx, rw = 1156, 624
+    # Card 1: RAM comparison
+    c1 = QRectF(rx, 196, rw, 232)
+    _draw_shadow(p, c1, 14, layers=5, max_alpha=36)
+    p.setBrush(QColor("#121826"))
+    p.setPen(QPen(QColor("#243047"), 1.3))
+    p.drawRoundedRect(c1, 14, 14)
+
+    fc_lbl = QFont("Segoe UI")
+    fc_lbl.setPixelSize(12)
+    fc_lbl.setBold(True)
+    fc_lbl.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.8)
+    p.setFont(fc_lbl)
+    p.setPen(QColor(MINT))
+    p.drawText(QPointF(c1.x() + 28, c1.y() + 36),
+               "IDLE MEMORY USAGE" if is_en else "MEMORIA RAM EN REPOSO")
+
+    fbig = QFont("Segoe UI")
+    fbig.setPixelSize(38)
+    fbig.setBold(True)
+    p.setFont(fbig)
+    p.setPen(QColor(SLATE_LIGHT))
+    p.drawText(QPointF(c1.x() + 28, c1.y() + 86), "~26 MB")
+    fsub = QFont("Segoe UI")
+    fsub.setPixelSize(15)
+    p.setFont(fsub)
+    p.setPen(QColor(SLATE_MUTED))
+    p.drawText(QPointF(c1.x() + 188, c1.y() + 82),
+               "vs heavy capture suites" if is_en else "vs capturadores pesados")
+
+    # Barras estilo cover_10
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#1e293b"))
+    p.drawRoundedRect(QRectF(c1.x() + 28, c1.y() + 118, rw - 56, 22), 11, 11)
+    p.setBrush(QColor(MINT))
+    p.drawRoundedRect(QRectF(c1.x() + 28, c1.y() + 118, 64, 22), 11, 11)
+    fb_sm = QFont("Segoe UI")
+    fb_sm.setPixelSize(13)
+    fb_sm.setBold(True)
+    p.setFont(fb_sm)
+    p.setPen(QColor(SLATE_LIGHT))
+    p.drawText(QPointF(c1.x() + 104, c1.y() + 134), "FizzShot (~26 MB)")
+
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#1e293b"))
+    p.drawRoundedRect(QRectF(c1.x() + 28, c1.y() + 158, rw - 56, 22), 11, 11)
+    p.setBrush(QColor("#f59e0b"))
+    p.drawRoundedRect(QRectF(c1.x() + 28, c1.y() + 158, rw - 110, 22), 11, 11)
+    p.setPen(QColor("#0b0e17"))
+    p.drawText(QPointF(c1.x() + 42, c1.y() + 174),
+               "Typical bloated tool (~280+ MB)" if is_en else "Herramienta pesada (~280+ MB)")
+
+    # Cards 2, 3, 4
+    specs = [
+        ("0% CPU", "En reposo con RegisterHotKey" if not is_en else "Idle via native RegisterHotKey",
+         "Asistente en 1 clic para liberar Impr Pant" if not is_en else "1-click wizard to claim Print Screen", GOLD),
+        ("100% PNG", "Calidad sin pérdida 4K / HiDPI" if not is_en else "Lossless 4K / HiDPI quality",
+         "Per-Monitor V2 + lupa 8× con código HEX" if not is_en else "Per-Monitor V2 + 8× HEX color picker", "#38bdf8"),
+        ("Offline", "Privacidad total en tu PC" if not is_en else "Total privacy on your PC",
+         "Sin nube, sin anuncios, sin cuentas ni tracking" if not is_en else "Zero cloud, no ads, no accounts, no tracking", MINT),
+    ]
+    cy = 452
+    for metric, title, desc, accent in specs:
+        cr = QRectF(rx, cy, rw, 168)
+        _draw_shadow(p, cr, 14, layers=4, max_alpha=30)
+        p.setBrush(QColor("#121826"))
+        p.setPen(QPen(QColor("#243047"), 1.3))
+        p.drawRoundedRect(cr, 14, 14)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(accent))
+        p.drawRoundedRect(QRectF(cr.x() + 24, cr.y() + 30, 5, cr.height() - 60), 2.5, 2.5)
+
+        fm_big = QFont("Segoe UI")
+        fm_big.setPixelSize(34)
+        fm_big.setBold(True)
+        p.setFont(fm_big)
+        p.setPen(QColor(accent))
+        p.drawText(QPointF(cr.x() + 50, cr.y() + 70), metric)
+
+        fm_t = QFont("Segoe UI")
+        fm_t.setPixelSize(19)
+        fm_t.setBold(True)
+        p.setFont(fm_t)
+        p.setPen(QColor(SLATE_LIGHT))
+        p.drawText(QPointF(cr.x() + 50, cr.y() + 108), title)
+
+        fm_d = QFont("Segoe UI")
+        fm_d.setPixelSize(15)
+        p.setFont(fm_d)
+        p.setPen(QColor(SLATE_MUTED))
+        p.drawText(QPointF(cr.x() + 50, cr.y() + 138), desc)
+        cy += 192
+
+    p.end()
+    s4.save(str(out_dir / ("04_qr_reader_and_lightweight.png" if is_en else "04_lector_qr_y_rendimiento.png")), "PNG")
 
 
 def generate_promotional_screenshots():
     """Genera 4 capturas promocionales 1920x1080 en Español (raíz) e Inglés (en-us/)."""
+    # Limpiar capturas previas para evitar dejar archivos obsoletos renombrados
+    for folder in (SHOTS_DIR, SHOTS_DIR / "en-us"):
+        if folder.exists():
+            for old_png in folder.glob("*.png"):
+                old_png.unlink(missing_ok=True)
     _generate_localized_screenshots(SHOTS_DIR, lang="es")
     _generate_localized_screenshots(SHOTS_DIR / "en-us", lang="en")
 

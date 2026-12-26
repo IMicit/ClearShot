@@ -109,9 +109,9 @@ Captures at native 1:1 physical resolution (Per-Monitor V2) without JPEG blur �
 ### Screenshots (`en-US` — 1920×1080)
 Sube los 4 archivos de **`store\screenshots\en-us\`** en este orden:
 1. `01_capture_and_annotate.png`
-2. `02_beautifier_mode.png`
+2. `02_offline_ai_ocr.png`
 3. `03_pin_to_screen.png`
-4. `04_offline_ai_ocr.png`
+4. `04_qr_reader_and_lightweight.png`
 
 ### Store trailer (`en-US` — 1920×1080, 18s MP4)
 Sube **`store\trailer\FizzShot_Trailer_EN.mp4`** en la sección **Trailers** (como miniatura puedes usar `01_capture_and_annotate.png`).
@@ -189,9 +189,9 @@ Captura a la resolución física real 1:1 (Per-Monitor V2) sin compresión borro
 ### Screenshots (`es` — 1920×1080)
 Sube los 4 archivos de **`store\screenshots\`** en este orden:
 1. `01_captura_y_anotaciones.png`
-2. `02_modo_fondo_bonito.png`
-3. `03_pin_y_ocr_offline.png`
-4. `04_ocr_ia_offline.png`
+2. `02_ocr_ia_offline.png`
+3. `03_pin_en_pantalla.png`
+4. `04_lector_qr_y_rendimiento.png`
 
 ### Store trailer (`es` — 1920×1080, 18s MP4)
 Sube **`store\trailer\FizzShot_Trailer_ES.mp4`** en la sección **Trailers** (como miniatura puedes usar `01_captura_y_anotaciones.png`).
